@@ -23,6 +23,7 @@ export class ParticleField {
   private paused = false;
   private sprites: Partial<Record<Particle["kind"], HTMLCanvasElement>> = {};
   private lastHappyBurst = 0;
+  private reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   private loop: FrameRequestCallback = () => undefined;
   private onVisibility = () => {
     if (document.hidden) {
@@ -48,14 +49,17 @@ export class ParticleField {
   }
 
   burst(kind: "heart" | "star", x: number, y: number) {
-    for (let i = 0; i < 16; i += 1) {
+    if (this.reduced.matches) return;
+    this.lastHappyBurst = performance.now();
+    const count = Math.min(6, 110 - this.particles.length);
+    for (let i = 0; i < count; i += 1) {
       this.particles.push({
         x,
         y,
-        vx: (Math.random() - 0.5) * 70,
+        vx: (Math.random() - 0.5) * 92,
         vy: -30 - Math.random() * 50,
         life: 0,
-        max: 1.4 + Math.random() * 0.8,
+        max: 0.9 + Math.random() * 0.8,
         size: 8 + Math.random() * 8,
         kind,
         hue: kind === "heart" ? 350 : 42,
@@ -187,9 +191,9 @@ export class ParticleField {
     const ctx = this.ctx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
-    if (this.particles.length < 70) this.spawnAmbient();
+    if (!this.reduced.matches && this.particles.length < 55) this.spawnAmbient();
 
-    if (this.emotion === "happy" && now - this.lastHappyBurst > 450 && this.particles.length < 160) {
+    if (this.emotion === "happy" && now - this.lastHappyBurst > 1400 && this.particles.length < 80) {
       this.lastHappyBurst = now;
       this.burst(
         Math.random() < 0.5 ? "heart" : "star",

@@ -6,6 +6,31 @@
 
 ---
 
+## 1.1 版互动指南
+
+| 操作 | 角色反应 |
+| --- | --- |
+| 轻点头顶 | 低头、眨眼，发梢跟着轻摆 |
+| 按住头发半秒，或左右滑动 | 闭眼、顺着手势歪头，松开后回正 |
+| 按住左脸或右脸向外拖动 | 对应侧眯眼，脸颊随手指移动并在松开后回弹 |
+| 轻点任一侧肩膀 | 轻轻耸肩回应 |
+
+鼠标和触屏都能用。对话框上方有三个快捷按钮，也能用键盘聚焦后按回车。互动会显示短台词，正在朗读时不会插话。动作结束后的一分钟内，下一条聊天消息会附带最后一个动作的类型。试着问她「我刚才做了什么？」。动作本身不会生成一条聊天记录，正常问答仍会保存。
+
+进入「设置 → 声音与模型」，可选自然、轻柔、轻快三种语气，点「试听」比较。内置日语合成会随表情调整节奏和音调，浏览器解码后缩短冗长的静音段，并根据实际播放波形驱动嘴型。自定义 TTS 保留服务端自己的语气与节奏。
+
+### Live2D 模型
+
+默认的克劳德由仓库里的六张 WebP 立绘和 WebGL 网格驱动。原生 Cubism 舞台在桌面端的「Live2D 示例」或手机的「设置」里打开，默认预览 Haru。Pixi 和显示插件由 npm 安装并按需加载，Cubism Core 从 Live2D 官方站加载，示例模型从原有 CDN 加载。
+
+仓库没有克劳德的 `.moc3`。如果已有可发布的 Cubism 模型，可将完整导出目录放入 `public/live2d/claude/`，保留纹理和动作的相对路径。在项目根目录创建 `.env.local`，加入以下配置并重新构建。
+
+```env
+VITE_LIVE2D_MODEL=/live2d/claude/claude.model3.json
+```
+
+手势优先参考模型自带的 Head 或 Face 区域。模型缺少相应表情参数时，能显示的动作会有所不同。
+
 ## 核心功能
 
 - **2.5D 互动立绘舞台**：WebGL 网格渲染 6 套像素级对齐的透明底差分立绘（平静、眨眼、张嘴、开心、害羞、鼓嘴），背景与人物带有自然视差；另附可选 Live2D 示例开关（Haru 官方样本）。
@@ -47,7 +72,7 @@ claude-live2d-study/
 │   └── 0001_init.sql           # D1 数据库表结构（personas / memories / messages）
 ├── public/
 │   ├── favicon.ico
-│   └── assets/                 # 6 张克劳德差分 PNG + 3 张昼夜书房 JPG + rig_metadata.json
+│   └── assets/                 # 6 张克劳德差分 WebP + 3 张昼夜书房 WebP + rig_metadata.json
 └── src/
     ├── main.tsx                # React 挂载入口
     ├── styles/globals.css      # 视觉小说风格响应式界面样式
@@ -69,11 +94,15 @@ claude-live2d-study/
 
 ## 本地开发
 
-需要 Node.js 20+。
+使用 Node.js 22.19+ 或 24。
 
 ```bash
 # 1. 安装依赖
-npm install
+npm ci
+
+# 类型检查与自动测试
+npm run typecheck
+npm test
 
 # 2. 初始化本地 D1 数据库
 npm run db:migrate:local
@@ -99,7 +128,7 @@ npx wrangler login
 # 2. 如需创建新 D1 数据库（把返回的 database_id 填入 wrangler.jsonc）
 npx wrangler d1 create claude-study-db
 
-# 3. 执行远程 D1 建表迁移
+# 3. 首次建表或有新迁移时执行，1.1 版不涉及表结构变化
 npm run db:migrate
 
 # 4. 构建前端与 Worker 并发布

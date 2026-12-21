@@ -4,43 +4,43 @@
   "height": 1024,
   "coordinateSystem": "normalized 0..1, origin top-left, x right, y down; leftEye/rightEye are named from the viewer's perspective (leftEye = eye on the image's left)",
   "leftEye": {
-    "x": 0.4336,
-    "y": 0.1914,
+    "x": 0.446615,
+    "y": 0.19043,
     "px": [
-      333,
-      196
-    ]
-  },
-  "rightEye": {
-    "x": 0.5365,
-    "y": 0.1904,
-    "px": [
-      412,
+      343,
       195
     ]
   },
-  "mouth": {
-    "x": 0.4844,
-    "y": 0.249,
+  "rightEye": {
+    "x": 0.544271,
+    "y": 0.185547,
     "px": [
-      372,
-      255
+      418,
+      190
+    ]
+  },
+  "mouth": {
+    "x": 0.498698,
+    "y": 0.237305,
+    "px": [
+      383,
+      243
     ]
   },
   "faceCenter": {
-    "x": 0.4844,
-    "y": 0.2168,
+    "x": 0.497396,
+    "y": 0.216797,
     "px": [
-      372,
+      382,
       222
     ]
   },
   "neckPivot": {
-    "x": 0.4844,
-    "y": 0.3086,
+    "x": 0.5,
+    "y": 0.299805,
     "px": [
-      372,
-      316
+      384,
+      307
     ]
   },
   "expressions": {

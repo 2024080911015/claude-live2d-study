@@ -223,7 +223,7 @@ export async function synthesizeJapaneseSpeech(input: {
   const requested = resolveJaVoice(input.voice);
   const rate = clamp(input.rate, 0.6, 1.4);
   const pitch = clamp(input.pitch, 0.6, 1.5);
-  const pitchHz = Math.round((pitch - 1) * 16);
+  const pitchHz = Math.round((pitch - 1) * 58);
   try {
     const bytes = await synthesizeOnce(requested, input.text, rate, pitchHz);
     return { bytes, voice: requested, fallback: false };

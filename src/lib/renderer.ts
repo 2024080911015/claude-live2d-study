@@ -1,3 +1,4 @@
+import { clamp, ClaudePose, FACE_WIDTH, PoseMesh, type TouchZone } from "./pose";
 import { BACKGROUND_FILES, EXPRESSION_FILES, FALLBACK_RIG, type RigMetadata, type TimeOfDay } from "./rigMeta";
 import type { Tuning } from "./tuning";
 import type { Emotion } from "./types";
@@ -8,9 +9,10 @@ const VERT = `
 attribute vec2 aPos;
 attribute vec2 aUv;
 varying vec2 vUv;
+uniform vec4 uTransform;
 void main() {
   vUv = aUv;
-  gl_Position = vec4(aPos, 0.0, 1.0);
+  gl_Position = vec4(uTransform.xy + aPos * uTransform.zw, 0.0, 1.0);
 }
 `;
 
@@ -19,37 +21,64 @@ precision mediump float;
 varying vec2 vUv;
 uniform sampler2D uBase;
 uniform sampler2D uPrev;
+uniform sampler2D uNeutral;
 uniform sampler2D uBlink;
 uniform sampler2D uTalk;
 uniform float uFade;
-uniform float uBlinkAmt;
+uniform vec2 uShift;
+uniform vec2 uBlinkAmt;
+uniform vec2 uGaze;
 uniform float uMouth;
 uniform vec2 uLeftEye;
 uniform vec2 uRightEye;
 uniform vec2 uMouthPos;
 uniform float uIsChar;
 
-float ellipse(vec2 uv, vec2 c, vec2 r) {
-  vec2 d = (uv - c) / r;
-  return 1.0 - smoothstep(0.72, 1.05, dot(d, d));
+float ellipse(vec2 diff, vec2 r) {
+  vec2 d = diff / r;
+  return 1.0 - smoothstep(0.53, 1.0, dot(d, d));
 }
 
 void main() {
-  vec4 prev = texture2D(uPrev, vUv);
-  vec4 base = texture2D(uBase, vUv);
-  vec4 color = mix(prev, base, uFade);
-  if (uIsChar > 0.5) {
-    float eyes = max(
-      ellipse(vUv, uLeftEye, vec2(0.055, 0.032)),
-      ellipse(vUv, uRightEye, vec2(0.055, 0.032))
-    );
-    vec4 blink = texture2D(uBlink, vUv);
-    color = mix(color, blink, eyes * uBlinkAmt * blink.a);
-    float mouth = ellipse(vUv, uMouthPos, vec2(0.048, 0.034));
-    vec4 talk = texture2D(uTalk, vUv);
-    color = mix(color, talk, mouth * uMouth * talk.a);
+  if (uIsChar < 0.5) {
+    vec4 bg = texture2D(uBase, vUv);
+    if (uFade < 1.0) bg = mix(texture2D(uPrev, vUv), bg, uFade);
+    gl_FragColor = bg;
+    return;
   }
-  if (color.a < 0.01) discard;
+  // Keep the original hair, ribbon and dress fixed between expressions.
+  vec4 color = texture2D(uNeutral, vUv);
+  vec2 midEyes = (uLeftEye + uRightEye) * 0.5;
+  float face = ellipse(vUv - mix(midEyes, uMouthPos, 0.4), vec2(0.119, 0.077));
+  if (face > 0.0) {
+    bool left = vUv.x < midEyes.x;
+    vec2 eye = left ? uLeftEye : uRightEye;
+    vec2 d = vUv - eye;
+    float lid = left ? uBlinkAmt.x : uBlinkAmt.y;
+    float eyes = ellipse(d, vec2(0.055, 0.024));
+    // Track the iris inside the eyelid. Compress the opening before switching to the closed lash.
+    vec2 uv = vUv - uGaze * ellipse(d, vec2(0.022, 0.011)) * (1.0 - lid);
+    uv.y += (d.y - 0.004) * eyes * lid * 0.65;
+    vec4 expression = texture2D(uBase, uv + vec2(0.0, uShift.x));
+    if (uFade < 1.0) {
+      expression = mix(texture2D(uPrev, uv + vec2(0.0, uShift.y)), expression, uFade);
+    }
+    color = mix(color, expression, face);
+    if (eyes > 0.0 && lid > 0.0) {
+      vec4 blink = texture2D(uBlink, vUv - vec2(0.0, 0.0024));
+      color = mix(color, blink, eyes * smoothstep(0.25, 0.8, lid));
+    }
+    if (uMouth > 0.01) {
+      vec2 offset = vUv - uMouthPos;
+      float mouth = ellipse(offset, vec2(0.037, 0.019));
+      // Vary the actual aperture with speech amplitude instead of fading an open mouth.
+      vec2 talkUv = vUv;
+      talkUv.y += offset.y * (1.0 / (0.24 + 0.76 * uMouth) - 1.0)
+        * ellipse(offset, vec2(0.032, 0.015));
+      vec4 talk = texture2D(uTalk, talkUv);
+      color = mix(color, talk, mouth * smoothstep(0.01, 0.18, uMouth));
+    }
+  }
   gl_FragColor = color;
 }
 `;
@@ -119,10 +148,8 @@ function makeTexture(gl: WebGLRenderingContext, image: DecodedImage) {
   return texture;
 }
 
-function spring(current: number, target: number, velocity: number, dt: number, stiffness: number, damping: number) {
-  const nextVel = velocity + (target - current) * stiffness * dt - velocity * damping * dt;
-  return { value: current + nextVel * dt, velocity: nextVel };
-}
+// Measured alignment of the facial details relative to the neutral drawing.
+const EXPRESSION_SHIFT = { neutral: 0, happy: -2 / 1024, pout: -1 / 1024, shy: -2 / 1024 };
 
 export class ClaudeStage {
   readonly canvas: HTMLCanvasElement;
@@ -139,8 +166,16 @@ export class ClaudeStage {
   private prevTime: TimeOfDay = "day";
   private bgFade = 1;
   private pointer = { x: 0, y: 0 };
-  private yaw = { value: 0, velocity: 0 };
-  private pitch = { value: 0, velocity: 0 };
+  private readonly pose = new ClaudePose();
+  private readonly reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  private readonly indexBuffer: WebGLBuffer;
+  private readonly quadBuffer: WebGLBuffer;
+  private mesh!: PoseMesh;
+  private bounds = { x: 0, y: 0, w: 0, h: 0 };
+  private bgAspect = 16 / 9;
+  private parallax = { x: 0, y: 0 };
+  private elapsed = 0;
+  private disposed = false;
   private blinkAmt = 0;
   private blinkPhase: "idle" | "closing" | "closed" | "opening" = "idle";
   private blinkTimer = 2.8;
@@ -151,16 +186,9 @@ export class ClaudeStage {
   private raf = 0;
   private last = 0;
   private running = false;
-  private hair = 0;
   private paused = false;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private attribs = { pos: -1, uv: -1 };
-  private readonly cols = 18;
-  private readonly rows = 26;
-  private mesh = new Float32Array(18 * 26 * 6 * 4);
-  private packedMesh = new Float32Array(18 * 26 * 6 * 4);
-  private packedQuad = new Float32Array(24);
-  private readonly quad = new Float32Array([0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1]);
   private onVisibility = () => {
     if (document.hidden) {
       this.paused = true;
@@ -173,11 +201,13 @@ export class ClaudeStage {
   };
   private loop = (now: number) => {
     if (!this.running || this.paused) return;
-    const dt = Math.min(0.05, (now - this.last) / 1000);
+    const dt = clamp((now - this.last) / 1000, 0, 0.05);
     this.last = now;
-    this.frame(dt, now / 1000);
+    this.elapsed += dt;
+    this.frame(dt, this.elapsed);
     this.raf = requestAnimationFrame(this.loop);
   };
+  headSize = 0;
   headAnchor = { x: 0, y: 0 };
 
   constructor(canvas: HTMLCanvasElement, tuning: Tuning) {
@@ -195,17 +225,32 @@ export class ClaudeStage {
     this.tuning = tuning;
     const program = gl.createProgram();
     if (!program) throw new Error("program");
-    gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERT));
-    gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAG));
+    for (const [type, source] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]] as const) {
+      const shader = compile(gl, type, source);
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader);
+    }
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       throw new Error(gl.getProgramInfoLog(program) || "link");
     }
     this.program = program;
     const buffer = gl.createBuffer();
-    if (!buffer) throw new Error("buffer");
+    const indexBuffer = gl.createBuffer();
+    const quadBuffer = gl.createBuffer();
+    if (!buffer || !indexBuffer || !quadBuffer) throw new Error("buffer");
     this.buffer = buffer;
+    this.indexBuffer = indexBuffer;
+    this.quadBuffer = quadBuffer;
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      0, 0, 0, 0,  1, 0, 1, 0,  0, 1, 0, 1,  1, 1, 1, 1,
+    ]), gl.STATIC_DRAW);
     for (const name of [
+      "uTransform",
+      "uNeutral",
+      "uShift",
+      "uGaze",
       "uBase",
       "uPrev",
       "uBlink",
@@ -226,17 +271,44 @@ export class ClaudeStage {
   }
 
   async load() {
-    const entries = await Promise.all([
-      ...Object.entries(EXPRESSION_FILES).map(async ([key, src]) => [key, await loadImage(src)] as const),
-      ...Object.entries(BACKGROUND_FILES).map(async ([key, src]) => [key, await loadImage(src)] as const),
-    ]);
-    for (const [key, image] of entries) this.textures[key] = makeTexture(this.gl, image);
+    const assets = { ...EXPRESSION_FILES, ...BACKGROUND_FILES };
+    await Promise.all(Object.entries(assets).map(async ([key, src]) => {
+      const image = await loadImage(src);
+      try {
+        if (this.disposed) return;
+        if (key === "day") this.bgAspect = image.width / image.height;
+        this.textures[key] = makeTexture(this.gl, image);
+      } finally {
+        if ("close" in image) image.close();
+      }
+    }));
+    if (this.disposed) return;
     try {
-      const response = await fetch("/assets/rig_metadata.json");
+      const response = await fetch("/assets/rig_metadata.json", { cache: "no-cache" });
       if (response.ok) this.rig = { ...FALLBACK_RIG, ...(await response.json()) };
     } catch {
       this.rig = FALLBACK_RIG;
     }
+    if (this.disposed) return;
+    this.mesh = new PoseMesh(this.rig);
+    const gl = this.gl;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.mesh.indices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.mesh.vertices.byteLength, gl.DYNAMIC_DRAW);
+  }
+
+  hitTest(x: number, y: number): TouchZone | null {
+    const box = this.bounds;
+    if (!this.running || !box.w || !box.h) return null;
+    const u = (x - box.x) / box.w, v = (y - box.y) / box.h;
+    if (u < 0.2 || u > 0.8 || v < 0 || v > 0.5) return null;
+    return this.mesh.hitTest(u, v);
+  }
+
+  setTouch(zone: TouchZone | null, dx = 0, dy = 0) {
+    const distance = Math.max(24, this.headSize * 0.42);
+    this.pose.touch(zone, dx / distance, dy / distance);
   }
 
   setTuning(tuning: Tuning) {
@@ -244,12 +316,12 @@ export class ClaudeStage {
   }
 
   setPointer(x: number, y: number) {
-    this.pointer.x = Math.max(-1, Math.min(1, x));
-    this.pointer.y = Math.max(-1, Math.min(1, y));
+    this.pointer.x = clamp(x);
+    this.pointer.y = clamp(y);
   }
 
   setMouth(value: number) {
-    this.mouthTarget = Math.max(0, Math.min(1, value));
+    this.mouthTarget = clamp(value, 0, 1);
   }
 
   setEmotion(emotion: Emotion) {
@@ -267,7 +339,7 @@ export class ClaudeStage {
   }
 
   start() {
-    if (this.running) return;
+    if (this.running || this.disposed) return;
     this.running = true;
     this.last = performance.now();
     document.addEventListener("visibilitychange", this.onVisibility);
@@ -282,40 +354,114 @@ export class ClaudeStage {
     document.removeEventListener("visibilitychange", this.onVisibility);
   }
 
+  dispose() {
+    this.stop();
+    this.disposed = true;
+    const gl = this.gl;
+    for (const texture of Object.values(this.textures)) gl.deleteTexture(texture);
+    gl.deleteBuffer(this.buffer);
+    gl.deleteBuffer(this.indexBuffer);
+    gl.deleteBuffer(this.quadBuffer);
+    gl.deleteProgram(this.program);
+  }
+
   private baseKey(emotion: Emotion) {
     if (emotion === "happy" || emotion === "shy" || emotion === "pout") return emotion;
     return "neutral";
   }
 
   private frame(dt: number, time: number) {
+    // Work in CSS pixels all the way through layout and hit testing.
     const canvas = this.canvas;
+    const width = Math.max(1, canvas.clientWidth);
+    const height = Math.max(1, canvas.clientHeight);
     const dpr = renderPixelRatio();
-    const width = Math.max(1, Math.floor(canvas.clientWidth * dpr));
-    const height = Math.max(1, Math.floor(canvas.clientHeight * dpr));
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
+    if (canvas.width !== Math.floor(width * dpr)) canvas.width = Math.floor(width * dpr);
+    if (canvas.height !== Math.floor(height * dpr)) canvas.height = Math.floor(height * dpr);
     const gl = this.gl;
-    gl.viewport(0, 0, width, height);
-    gl.clearColor(0.08, 0.05, 0.04, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-
-    this.emotionFade = Math.min(1, this.emotionFade + dt * 3.2);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(this.program);
+    this.emotionFade = Math.min(1, this.emotionFade + dt * 4.5);
     this.bgFade = Math.min(1, this.bgFade + dt * 1.4);
-    this.mouth += (this.mouthTarget * this.tuning.mouth - this.mouth) * Math.min(1, dt * 14);
-
-    const gaze = this.tuning.gaze;
-    const yawTarget = this.pointer.x * 0.9 * gaze + (this.emotion === "pout" ? 0.55 : 0);
-    const pitchTarget = this.pointer.y * 0.7 * gaze + (this.emotion === "thinking" ? -0.15 : 0);
-    this.yaw = spring(this.yaw.value, yawTarget, this.yaw.velocity, dt, 18, 8);
-    this.pitch = spring(this.pitch.value, pitchTarget, this.pitch.velocity, dt, 18, 8);
-    this.hair += ((Math.sin(time * 1.3) * 0.5 + this.yaw.value * 0.35) - this.hair) * Math.min(1, dt * 3);
-
+    const target = clamp(this.mouthTarget * this.tuning.mouth, 0, 1);
+    this.mouth += (target - this.mouth) * (1 - Math.exp(-dt * (target > this.mouth ? 32 : 19)));
     this.updateBlink(dt);
 
-    this.drawBackground(width, height);
-    this.drawCharacter(width, height, time);
+    const pose = this.pose.update(dt, time, this.pointer, this.tuning, this.emotion, this.reduced.matches);
+    const u = this.uniforms;
+    this.bind("uNeutral", this.textures.neutral, 2);
+    this.bind("uBlink", this.textures.blink, 3);
+    this.bind("uTalk", this.textures.talk, 4);
+    gl.uniform2f(u.uGaze, pose.eyeX * 0.0032, pose.eyeY * 0.0014);
+    gl.uniform2f(u.uLeftEye, this.rig.leftEye.x, this.rig.leftEye.y);
+    gl.uniform2f(u.uRightEye, this.rig.rightEye.x, this.rig.rightEye.y);
+    gl.uniform2f(u.uMouthPos, this.rig.mouth.x, this.rig.mouth.y);
+    gl.uniform1f(u.uMouth, this.mouth);
+    const both = Math.max(this.blinkAmt, pose.pat);
+    gl.uniform2f(u.uBlinkAmt, Math.min(1, Math.max(both, pose.left)), Math.min(1, Math.max(both, pose.right)));
+
+    const follow = this.reduced.matches ? 0 : 1;
+    const response = 1 - Math.exp(-dt * 5);
+    this.parallax.x += (this.pointer.x * follow - this.parallax.x) * response;
+    this.parallax.y += (this.pointer.y * follow - this.parallax.y) * response;
+    // Cover the screen without squeezing the study on portrait phones.
+    const bgW = Math.max(width + 32, (height + 24) * this.bgAspect);
+    const bgH = bgW / this.bgAspect;
+    const bgX = (width - bgW) * 0.46 - this.parallax.x * 12;
+    const bgY = (height - bgH) * 0.5 - this.parallax.y * 8;
+    this.transform(width, height, bgX, bgY, bgW, bgH);
+    this.bind("uBase", this.textures[this.timeOfDay], 0);
+    this.bind("uPrev", this.textures[this.prevTime], 1);
+    gl.uniform1f(u.uFade, this.bgFade);
+    gl.uniform1f(u.uIsChar, 0);
+    this.bindBuffer(this.quadBuffer);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    const portrait = width < 760 && height > width;
+    const charH = height * (portrait ? 0.94 : 1.1) * this.tuning.scale;
+    const charW = charH * this.rig.width / this.rig.height;
+    const x = (width - charW) * 0.5 + this.tuning.offsetX * width * 0.25;
+    const top = Math.max(portrait ? 60 : 84, height * (portrait ? 0.08 : 0.1));
+    const y = Math.max(top - charH * 0.02, Math.max(height - charH, top) + this.tuning.offsetY * height * 0.12);
+    this.bounds = { x, y, w: charW, h: charH };
+    this.mesh.update(pose, this.headAnchor);
+    this.headAnchor.x = x + charW * this.headAnchor.x;
+    this.headAnchor.y = y + charH * this.headAnchor.y;
+    this.headSize = FACE_WIDTH * charW;
+
+    const base = this.baseKey(this.emotion);
+    const prev = this.baseKey(this.prevEmotion);
+    this.transform(width, height, x, y, charW, charH);
+    this.bind("uBase", this.textures[base], 0);
+    this.bind("uPrev", this.textures[prev], 1);
+    gl.uniform2f(u.uShift, EXPRESSION_SHIFT[base], EXPRESSION_SHIFT[prev]);
+    gl.uniform1f(u.uFade, this.emotionFade);
+    gl.uniform1f(u.uIsChar, 1);
+    this.bindBuffer(this.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.mesh.vertices);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
+    gl.drawElements(gl.TRIANGLES, this.mesh.indices.length, gl.UNSIGNED_SHORT, 0);
+  }
+
+  private transform(width: number, height: number, x: number, y: number, w: number, h: number) {
+    this.gl.uniform4f(this.uniforms.uTransform, x * 2 / width - 1, 1 - y * 2 / height, w * 2 / width, -h * 2 / height);
+  }
+
+  private bindBuffer(buffer: WebGLBuffer) {
+    const gl = this.gl;
+    const { pos, uv } = this.attribs;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(pos);
+    gl.enableVertexAttribArray(uv);
+    gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 16, 0);
+    gl.vertexAttribPointer(uv, 2, gl.FLOAT, false, 16, 8);
+  }
+
+  private bind(name: string, texture: WebGLTexture, unit: number) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(this.uniforms[name], unit);
   }
 
   private updateBlink(dt: number) {
@@ -346,202 +492,12 @@ export class ClaudeStage {
     if (this.blinkAmt <= 0) {
       if (this.doubleBlink) {
         this.doubleBlink = false;
-        this.blinkPhase = "closing";
+        this.blinkPhase = "idle";
+        this.blinkTimer = 0.09 * speed;
       } else {
         this.blinkPhase = "idle";
         this.blinkTimer = 2.5 + Math.random() * 3;
       }
     }
-  }
-
-  private drawBackground(width: number, height: number) {
-    const parallaxX = -this.pointer.x * 18;
-    const parallaxY = -this.pointer.y * 10;
-    this.drawQuad({
-      width,
-      height,
-      x: parallaxX - 24,
-      y: parallaxY - 16,
-      w: width + 48,
-      h: height + 32,
-      base: this.textures[this.timeOfDay],
-      prev: this.textures[this.prevTime],
-      fade: this.bgFade,
-      isChar: false,
-      mesh: null,
-    });
-  }
-
-  private drawCharacter(width: number, height: number, time: number) {
-    const breathAmp = this.tuning.breath;
-    const breath = Math.sin(time * 1.7) * 0.5 + 0.5;
-    const sway = Math.sin(time * 0.7) * breathAmp;
-    const mobile = this.canvas.clientWidth < 760 && this.canvas.clientHeight > this.canvas.clientWidth;
-    const topSafe = height * (mobile ? 0.2 : 0.14);
-    let charH = Math.min(height - topSafe - height * 0.02, height * (mobile ? 0.78 : 0.92) * this.tuning.scale);
-    if (mobile) {
-      // Portrait phones: size the character so head + upper torso fit in the visible band
-      // between the slim top bar (~64px) and the compact bottom chat dock (~35% of height).
-      charH = height * 0.7 * this.tuning.scale;
-    }
-    const charW = charH * (this.rig.width / this.rig.height);
-    const x = width * 0.5 - charW * 0.5 + this.tuning.offsetX * width * 0.25 + sway * width * 0.012;
-    let y = Math.max(
-      topSafe,
-      height - charH * 0.98 + this.tuning.offsetY * height * 0.2 - breath * breathAmp * height * 0.008,
-    );
-    if (mobile) {
-      const dpr = height / Math.max(1, this.canvas.clientHeight);
-      const topBarBottom = 66 * dpr;
-      // Put the face centre around 27% of the viewport height.
-      y = height * 0.27 - this.rig.faceCenter.y * charH + this.tuning.offsetY * height * 0.1;
-      y = Math.max(y, topBarBottom - 0.02 * charH);
-      y -= breath * breathAmp * height * 0.004;
-    }
-
-    const cols = this.cols;
-    const rows = this.rows;
-    const verts = this.mesh;
-    let vi = 0;
-    const head = this.tuning.head;
-    const yaw = this.yaw.value * head;
-    const pitch = this.pitch.value * head;
-    const tilt = (this.emotion === "thinking" ? -0.08 : this.emotion === "pout" ? 0.05 : 0) + this.pointer.x * 0.03 * head;
-    const neck = this.rig.neckPivot;
-
-    const deform = (u: number, v: number) => {
-      let px = u;
-      let py = v;
-      const headW = Math.max(0, Math.min(1, (neck.y + 0.02 - v) / 0.22));
-      const bodyW = Math.max(0, Math.min(1, (v - 0.28) / 0.5));
-      py -= breath * breathAmp * 0.012 * Math.max(0, 1 - Math.abs(v - 0.42) / 0.16);
-      px += sway * 0.012 * (1 - v);
-      const dx = px - neck.x;
-      const dy = py - neck.y;
-      const roll = tilt * headW;
-      const rx = neck.x + dx * Math.cos(roll) - dy * Math.sin(roll);
-      const ry = neck.y + dx * Math.sin(roll) + dy * Math.cos(roll);
-      px = rx + yaw * 0.038 * headW;
-      py = ry + pitch * 0.028 * headW;
-      px = neck.x + (px - neck.x) * (1 - Math.abs(yaw) * 0.06 * headW);
-      const hairW = Math.max(0, Math.abs(u - 0.5) - 0.16) * Math.max(0, 0.78 - v);
-      px += this.hair * 0.02 * hairW * 4;
-      py += bodyW * 0;
-      deformOut[0] = px;
-      deformOut[1] = py;
-    };
-    const deformOut = new Float64Array(2);
-
-    for (let row = 0; row < rows; row += 1) {
-      for (let col = 0; col < cols; col += 1) {
-        const u0 = col / cols;
-        const v0 = row / rows;
-        const u1 = (col + 1) / cols;
-        const v1 = (row + 1) / rows;
-        deform(u0, v0);
-        verts[vi++] = deformOut[0];
-        verts[vi++] = deformOut[1];
-        verts[vi++] = u0;
-        verts[vi++] = v0;
-        deform(u1, v0);
-        verts[vi++] = deformOut[0];
-        verts[vi++] = deformOut[1];
-        verts[vi++] = u1;
-        verts[vi++] = v0;
-        deform(u0, v1);
-        verts[vi++] = deformOut[0];
-        verts[vi++] = deformOut[1];
-        verts[vi++] = u0;
-        verts[vi++] = v1;
-        deform(u1, v0);
-        verts[vi++] = deformOut[0];
-        verts[vi++] = deformOut[1];
-        verts[vi++] = u1;
-        verts[vi++] = v0;
-        deform(u1, v1);
-        verts[vi++] = deformOut[0];
-        verts[vi++] = deformOut[1];
-        verts[vi++] = u1;
-        verts[vi++] = v1;
-        deform(u0, v1);
-        verts[vi++] = deformOut[0];
-        verts[vi++] = deformOut[1];
-        verts[vi++] = u0;
-        verts[vi++] = v1;
-      }
-    }
-
-    deform(this.rig.faceCenter.x, this.rig.faceCenter.y);
-    this.headAnchor.x = ((x + deformOut[0] * charW) / width) * this.canvas.clientWidth;
-    this.headAnchor.y = ((y + deformOut[1] * charH) / height) * this.canvas.clientHeight;
-
-    this.drawQuad({
-      width,
-      height,
-      x,
-      y,
-      w: charW,
-      h: charH,
-      base: this.textures[this.baseKey(this.emotion)],
-      prev: this.textures[this.baseKey(this.prevEmotion)],
-      fade: this.emotionFade,
-      isChar: true,
-      mesh: verts,
-    });
-  }
-
-  private drawQuad(opts: {
-    width: number;
-    height: number;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-    base: WebGLTexture;
-    prev: WebGLTexture;
-    fade: number;
-    isChar: boolean;
-    mesh: Float32Array | null;
-  }) {
-    const gl = this.gl;
-    const u = this.uniforms;
-    gl.useProgram(this.program);
-    const source = opts.mesh ?? this.quad;
-    const out = opts.mesh ? this.packedMesh : this.packedQuad;
-    for (let i = 0; i < source.length; i += 4) {
-      const px = opts.x + source[i] * opts.w;
-      const py = opts.y + source[i + 1] * opts.h;
-      out[i] = (px / opts.width) * 2 - 1;
-      out[i + 1] = 1 - (py / opts.height) * 2;
-      out[i + 2] = source[i + 2];
-      out[i + 3] = source[i + 3];
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, out, gl.DYNAMIC_DRAW);
-    const stride = 16;
-    const aPos = this.attribs.pos;
-    const aUv = this.attribs.uv;
-    gl.enableVertexAttribArray(aPos);
-    gl.enableVertexAttribArray(aUv);
-    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, stride, 0);
-    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, stride, 8);
-
-    const bind = (name: string, texture: WebGLTexture, unit: number) => {
-      gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.uniform1i(u[name], unit);
-    };
-    bind("uBase", opts.base, 0);
-    bind("uPrev", opts.prev, 1);
-    bind("uBlink", this.textures.blink, 2);
-    bind("uTalk", this.textures.talk, 3);
-    gl.uniform1f(u.uFade, opts.fade);
-    gl.uniform1f(u.uBlinkAmt, opts.isChar ? this.blinkAmt : 0);
-    gl.uniform1f(u.uMouth, opts.isChar ? this.mouth : 0);
-    gl.uniform2f(u.uLeftEye, this.rig.leftEye.x, this.rig.leftEye.y);
-    gl.uniform2f(u.uRightEye, this.rig.rightEye.x, this.rig.rightEye.y);
-    gl.uniform2f(u.uMouthPos, this.rig.mouth.x, this.rig.mouth.y);
-    gl.uniform1f(u.uIsChar, opts.isChar ? 1 : 0);
-    gl.drawArrays(gl.TRIANGLES, 0, source.length / 4);
   }
 }

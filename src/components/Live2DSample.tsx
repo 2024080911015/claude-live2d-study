@@ -1,122 +1,131 @@
-"use client";
-
+/// <reference types="vite/client" />
 import { useEffect, useRef, useState, type RefObject } from "react";
+import type { Renderer } from "@pixi/core";
+import type { Cubism4InternalModel, Live2DModel } from "pixi-live2d-display/cubism4";
+import { animateLiveModel, loadCubismCore, type LiveStage } from "@/lib/live2d";
+import { BACKGROUND_FILES, type TimeOfDay } from "@/lib/rigMeta";
+import type { Tuning } from "@/lib/tuning";
+import type { Emotion } from "@/lib/types";
 
-type Live2DModelLike = {
-  width: number;
-  height: number;
-  x: number;
-  y: number;
-  scale: { set: (value: number) => void };
-  anchor: { set: (x: number, y: number) => void };
-  internalModel?: { coreModel?: { setParameterValueById?: (id: string, value: number) => void } };
-  destroy?: () => void;
+export type { LiveStage };
+
+const CUSTOM_MODEL = import.meta.env.VITE_LIVE2D_MODEL?.trim();
+const SAMPLE = "https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display@0.4.0/test/assets/haru/haru_greeter_t03.model3.json";
+
+type Props = {
+  mouthRef: RefObject<number>;
+  stageRef: RefObject<LiveStage | null>;
+  emotion: Emotion;
+  tuning: Tuning;
+  timeOfDay: TimeOfDay;
+  onClose: () => void;
 };
 
-type PixiApp = {
-  stage: { addChild: (child: unknown) => void };
-  renderer: { resize: (w: number, h: number) => void };
-  destroy: (removeView?: boolean, options?: { children?: boolean }) => void;
-};
-
-declare global {
-  interface Window {
-    PIXI?: {
-      Application: new (options: Record<string, unknown>) => PixiApp;
-      live2d?: { Live2DModel: { from: (url: string) => Promise<Live2DModelLike> } };
-    };
-    Live2DCubismCore?: unknown;
-  }
-}
-
-function loadScript(src: string) {
-  return new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${src}"]`);
-    if (existing) {
-      resolve();
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = src;
-    script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error(`无法加载 ${src}`));
-    document.body.appendChild(script);
-  });
-}
-
-export function Live2DSample({ mouthRef }: { mouthRef: RefObject<number> }) {
+export function Live2DSample({
+  mouthRef, stageRef, emotion, tuning, timeOfDay, onClose,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const modelRef = useRef<Live2DModelLike | null>(null);
-  const [status, setStatus] = useState("正在载入免费 Live2D 示例…");
+  const controls = useRef({ mouthRef, emotion, tuning });
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let disposed = false;
-    let app: PixiApp | null = null;
+    Object.assign(controls.current, { mouthRef, emotion, tuning });
+  }, [mouthRef, emotion, tuning]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-
-    (async () => {
-      try {
-        await loadScript("https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js");
-        await loadScript("https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js");
-        await loadScript("https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js");
-        if (disposed || !window.PIXI?.live2d) throw new Error("Live2D 运行库未能就绪");
-        app = new window.PIXI.Application({
-          view: canvas,
-          backgroundAlpha: 0,
-          antialias: true,
-          resizeTo: canvas.parentElement ?? window,
-        });
-        const model = await window.PIXI.live2d.Live2DModel.from(
-          "https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display@0.4.0/test/assets/haru/haru_greeter_t03.model3.json",
-        );
-        if (disposed) {
-          model.destroy?.();
-          return;
-        }
-        modelRef.current = model;
-        const fit = () => {
-          const parent = canvas.parentElement;
-          const width = parent?.clientWidth ?? window.innerWidth;
-          const height = parent?.clientHeight ?? window.innerHeight;
-          const scale = Math.min((width * 0.42) / model.width, (height * 0.86) / model.height);
-          model.scale.set(scale);
-          model.anchor.set(0.5, 0.5);
-          model.x = width * 0.5;
-          model.y = height * 0.52;
-        };
-        fit();
-        app.stage.addChild(model);
-        setStatus("Live2D 示例：Haru（官方免费样本，仅供预览）");
-        window.addEventListener("resize", fit);
-        return () => window.removeEventListener("resize", fit);
-      } catch {
-        if (!disposed) setStatus("示例模型暂时无法载入，可切回克劳德的 2.5D 舞台。");
-      }
-    })();
-
-    return () => {
-      disposed = true;
-      modelRef.current?.destroy?.();
-      app?.destroy(false, { children: true });
-    };
-  }, []);
-
-  useEffect(() => {
+    let stopped = false;
     let raf = 0;
-    const tick = () => {
-      modelRef.current?.internalModel?.coreModel?.setParameterValueById?.("ParamMouthOpenY", mouthRef.current ?? 0);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [mouthRef]);
+    let renderer: Renderer | undefined;
+    let model: Live2DModel<Cubism4InternalModel> | undefined;
+    let rig: ReturnType<typeof animateLiveModel> | undefined;
+    setState("loading");
+
+    function stop() {
+      stopped = true;
+      clearTimeout(timeout);
+      cancelAnimationFrame(raf);
+      stageRef.current = null;
+      rig?.dispose();
+      model?.destroy({ children: true, texture: true, baseTexture: true });
+      renderer?.destroy(false);
+    }
+    function fail() {
+      if (stopped) return;
+      stop();
+      setState("error");
+    }
+    const timeout = window.setTimeout(fail, 45000);
+
+    async function start(view: HTMLCanvasElement) {
+      // The Cubism plugin checks for window.Live2DCubismCore at import time.
+      await loadCubismCore();
+      if (stopped) return;
+      const [{ Renderer }, { Live2DModel }] = await Promise.all([
+        import("@pixi/core"), import("pixi-live2d-display/cubism4"),
+      ]);
+      if (stopped) return;
+      const loaded = await Live2DModel.from(CUSTOM_MODEL || SAMPLE, {
+        autoUpdate: false, autoInteract: false,
+      }) as Live2DModel<Cubism4InternalModel>;
+      if (stopped) {
+        loaded.destroy();
+        return;
+      }
+      model = loaded;
+      renderer = new Renderer({
+        view, backgroundAlpha: 0, antialias: true, resolution: Math.min(window.devicePixelRatio || 1, 1.5),
+      });
+      rig = animateLiveModel(loaded, view, controls.current);
+      let last = performance.now();
+      let width = 0, height = 0;
+      const draw = (now: number) => {
+        if (stopped || !renderer || !rig) return;
+        try {
+          if (width !== view.clientWidth || height !== view.clientHeight) {
+            width = Math.max(1, view.clientWidth);
+            height = Math.max(1, view.clientHeight);
+            renderer.resize(width, height);
+          }
+          rig.update(Math.min(0.05, Math.max(0.001, (now - last) / 1000)), width, height);
+          last = now;
+          renderer.render(loaded);
+          raf = requestAnimationFrame(draw);
+        } catch {
+          fail();
+        }
+      };
+      draw(last);
+      if (stopped) return;
+      clearTimeout(timeout);
+      stageRef.current = rig.stage;
+      setState("ready");
+    }
+    void start(canvas).catch(fail);
+    return () => { if (!stopped) stop(); };
+  }, [attempt, stageRef]);
 
   return (
-    <div className="live2d-layer">
-      <canvas ref={canvasRef} className="live2d-canvas" />
-      <p className="live2d-note">{status}</p>
+    <div className="live2d-layer" style={{ background: `center / cover url("${BACKGROUND_FILES[timeOfDay]}")` }}>
+      <canvas key={attempt} ref={canvasRef} className="live2d-canvas" aria-label="Live2D 互动舞台，可拍头、捏脸或拍肩" />
+      {state === "ready" ? (
+        <span className="live2d-note" style={{ left: "clamp(18px, 3vw, 56px)", top: "clamp(72px, 10vw, 94px)", pointerEvents: "none" }}>
+          {CUSTOM_MODEL ? "Live2D" : "Haru · Live2D 示例"}
+        </span>
+      ) : (
+        <div className="live2d-note" role="status" style={{
+          top: "38%", left: "50%", transform: "translate(-50%, -50%)",
+          width: "max-content", maxWidth: "90%", textAlign: "center", borderRadius: 18, padding: "14px 20px",
+        }}>
+          <p style={{ margin: "0 0 10px" }}>
+            {state === "loading" ? "正在载入 Live2D 模型…" : "Live2D 加载失败，请检查网络或模型文件。"}
+          </p>
+          {state === "error" && <button type="button" style={{ marginRight: 8 }} onClick={() => setAttempt((n) => n + 1)}>重试</button>}
+          <button type="button" onClick={onClose}>返回克劳德舞台</button>
+        </div>
+      )}
     </div>
   );
 }

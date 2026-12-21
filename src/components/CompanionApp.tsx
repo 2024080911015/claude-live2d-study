@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Live2DSample } from "@/components/Live2DSample";
+import { Icon, Sunflower } from "./Icon";
+import { useTouch } from "./useTouch";
+import { Live2DSample, type LiveStage } from "@/components/Live2DSample";
 import { ParticleField } from "@/lib/particles";
 import { ClaudeStage } from "@/lib/renderer";
 import { resolveTimeOfDay, type TimeMode } from "@/lib/rigMeta";
 import { DEFAULT_TUNING, loadTuning, saveTuning, type Tuning } from "@/lib/tuning";
 import { DEFAULT_PERSONA, JA_VOICES, type ChatMessage, type Emotion, type MemoryItem, type Persona } from "@/lib/types";
-import { DEFAULT_VOICE, loadVoice, saveVoice, speakText, type VoiceSettings } from "@/lib/voice";
+import { loadVoice, saveVoice, speakText, type VoiceSettings } from "@/lib/voice";
 
 type Drawer = "none" | "tuning" | "memory" | "settings";
 
@@ -29,18 +31,11 @@ const TIME_OPTIONS: Array<[TimeMode, string]> = [
   ["night", "夜晚"],
 ];
 
-const TIME_ICON: Record<TimeMode, string> = {
-  auto: "◐",
-  day: "☀",
-  dusk: "🌇",
-  night: "☾",
-};
-
 const EMOTION_LABEL: Record<Emotion, string> = {
-  neutral: "待机",
+  neutral: "平静",
   happy: "开心",
   shy: "害羞",
-  pout: "不高兴",
+  pout: "鼓嘴",
   thinking: "思考",
 };
 
@@ -67,21 +62,20 @@ export function CompanionApp() {
   const particleCanvas = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<ClaudeStage | null>(null);
   const particlesRef = useRef<ParticleField | null>(null);
-  const speakRef = useRef<{ stop: () => void } | null>(null);
+  const speakRef = useRef<ReturnType<typeof speakText> | null>(null);
   const mouthRef = useRef(0);
   const messagesRef = useRef<HTMLDivElement>(null);
-  const blushRef = useRef<HTMLDivElement>(null);
   const thoughtRef = useRef<HTMLDivElement>(null);
   const puffRef = useRef<HTMLDivElement>(null);
-  // Mouth opening for the optional Live2D sample; kept in a ref so 60fps lip-sync never re-renders React.
-  const live2dMouthRef = useRef(0);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const liveStageRef = useRef<LiveStage | null>(null);
   const live2dRef = useRef(false);
 
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [drawer, setDrawer] = useState<Drawer>("none");
-  const [tuning, setTuning] = useState<Tuning>(DEFAULT_TUNING);
-  const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
+  const [tuning, setTuning] = useState<Tuning>(loadTuning);
+  const [voice, setVoice] = useState<VoiceSettings>(loadVoice);
   const [api, setApi] = useState<ApiSettings>({ apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna" });
   const [persona, setPersona] = useState<Persona>(DEFAULT_PERSONA);
   const [draftPersona, setDraftPersona] = useState<Persona>(DEFAULT_PERSONA);
@@ -92,9 +86,14 @@ export function CompanionApp() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [emotion, setEmotion] = useState<Emotion>("neutral");
-  const [timeMode, setTimeMode] = useState<TimeMode>("auto");
-  const [timeOfDay, setTimeOfDay] = useState(resolveTimeOfDay("auto"));
+  const [baseEmotion, applyEmotion] = useState<Emotion>("neutral");
+  const [timeMode, setTimeMode] = useState<TimeMode>(() => {
+    try {
+      const saved = localStorage.getItem(TIME_KEY);
+      return saved === "day" || saved === "dusk" || saved === "night" ? saved : "auto";
+    } catch { return "auto"; }
+  });
+  const [timeOfDay, setTimeOfDay] = useState(() => resolveTimeOfDay(timeMode));
   const [live2d, setLive2d] = useState(false);
   const [llmConfigured, setLlmConfigured] = useState(false);
   const [notice, setNotice] = useState("");
@@ -102,34 +101,55 @@ export function CompanionApp() {
   const [timeMenu, setTimeMenu] = useState(false);
   const [draftApi, setDraftApi] = useState<ApiSettings>({ apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna" });
 
+  const displayName = persona.name.replace(/\s*[（(]Claude[）)]$/i, "") || persona.name;
+  const getStage = useCallback(() => live2dRef.current ? liveStageRef.current : stageRef.current, []);
+  const brainLabel = api.apiKey || llmConfigured ? "已配置云端模型" : "书房本地对话";
+
+  const speak = useCallback(
+    (text: string, mood: Emotion = "neutral") => {
+      speakRef.current?.stop();
+      speakRef.current = speakText(text, voice,
+        (value) => { mouthRef.current = value; },
+        (message) => setNotice(message), mood,
+      );
+    },
+    [voice],
+  );
+  useEffect(() => () => speakRef.current?.stop(), []);
+  // A reply may arrive after a settings change, including a mute.
+  const speakLatest = useRef(speak);
+  useEffect(() => { speakLatest.current = speak; }, [speak]);
+  const touch = useTouch(getStage, (ja, mood) => {
+    if (!busy && !speakRef.current?.active) speak(ja, mood);
+  }, ready && drawer === "none" && !timeMenu, live2d);
+  const { reaction } = touch;
+  const emotion = reaction?.emotion ?? baseEmotion;
+
   useEffect(() => {
     live2dRef.current = live2d;
-    if (!live2d) live2dMouthRef.current = 0;
-  }, [live2d]);
-
-  const brainLabel = api.apiKey || llmConfigured ? "已连接模型" : "书房本地对话";
-
-  const applyEmotion = useCallback((next: Emotion) => {
-    setEmotion(next);
-    stageRef.current?.setEmotion(next);
-    if (particlesRef.current) particlesRef.current.emotion = next;
-    if (next === "happy") {
-      const anchor = stageRef.current?.headAnchor;
-      particlesRef.current?.burst("heart", anchor?.x ?? window.innerWidth * 0.5, (anchor?.y ?? 180) + 20);
-      particlesRef.current?.burst("star", (anchor?.x ?? window.innerWidth * 0.5) + 24, anchor?.y ?? 180);
+    if (ready) {
+      if (live2d) stageRef.current?.stop();
+      else stageRef.current?.start();
     }
-  }, []);
+  }, [live2d, ready]);
 
   useEffect(() => {
-    setTuning(loadTuning());
-    setVoice(loadVoice());
+    stageRef.current?.setEmotion(emotion);
+    const field = particlesRef.current;
+    const active = getStage();
+    if (!field || !active) return;
+    field.emotion = emotion;
+    if (emotion === "happy" || reaction) {
+      const side = reaction?.zone === "leftCheek" ? -1 : 1;
+      const { x, y } = active.headAnchor;
+      field.burst(emotion === "happy" ? "heart" : "star", x + side * active.headSize * 0.78, y - 12);
+    }
+  }, [emotion, reaction, getStage]);
+
+  useEffect(() => {
     const loaded = loadApi();
     setApi(loaded);
     setDraftApi(loaded);
-    const savedTime = localStorage.getItem(TIME_KEY) as TimeMode | null;
-    if (savedTime === "auto" || savedTime === "day" || savedTime === "dusk" || savedTime === "night") {
-      setTimeMode(savedTime);
-    }
     window.speechSynthesis?.getVoices();
   }, []);
 
@@ -162,16 +182,22 @@ export function CompanionApp() {
       });
 
     const onPointer = (event: PointerEvent) => {
+      if (live2dRef.current || !event.isPrimary) return;
       const rect = canvas.getBoundingClientRect();
-      const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-      const y = ((event.clientY - rect.top) / rect.height) * 2 - 1;
+      const x = (event.clientX - rect.left - stage.headAnchor.x) / (rect.width * 0.5);
+      const y = (event.clientY - rect.top - stage.headAnchor.y) / (rect.height * 0.58);
       stage.setPointer(x, y);
     };
+    const resetGaze = () => stage.setPointer(0, 0);
+    const releaseGaze = (event: PointerEvent) => { if (event.pointerType !== "mouse") resetGaze(); };
+    window.addEventListener("blur", resetGaze);
+    window.addEventListener("pointerup", releaseGaze);
+    window.addEventListener("pointercancel", resetGaze);
+    document.addEventListener("pointerleave", resetGaze);
     window.addEventListener("pointermove", onPointer);
     window.addEventListener("pointerdown", onPointer);
 
-    // Follow the head anchor by writing DOM styles directly (no React state), so the
-    // blush / thought / puff overlays track the character without re-rendering the app every frame.
+    // Move the speech bubble with the rig without a React render per frame.
     let raf = 0;
     const place = (el: HTMLDivElement | null, dx: number, dy: number, x: number, y: number) => {
       if (!el) return;
@@ -181,17 +207,22 @@ export function CompanionApp() {
     const follow = () => {
       raf = requestAnimationFrame(follow);
       if (document.hidden) return;
-      stage.setMouth(mouthRef.current);
-      const { x, y } = stage.headAnchor;
-      // headAnchor is the face centre. Keep emotion icons beside / above the head, never on the face.
-      const mobile = window.innerWidth < 760;
-      const side = mobile ? 78 : 120;
-      place(blushRef.current, side * 0.55, mobile ? -46 : -60, x, y);
-      place(thoughtRef.current, side * 0.8, mobile ? -70 : -96, x, y);
-      place(puffRef.current, side * 0.8, -34, x, y);
-      if (particlesRef.current) {
-        particlesRef.current.happyOrigin = { x: x + side * 0.7, y: y - (mobile ? 50 : 70) };
+      const active = getStage();
+      if (!active) return;
+      if (!live2dRef.current) stage.setMouth(mouthRef.current);
+      const { x, y } = active.headAnchor;
+      const side = active.headSize;
+      place(thoughtRef.current, side * 0.95, -side * 0.55, x, y);
+      place(puffRef.current, side * 0.86, -18, x, y);
+      const bubble = bubbleRef.current;
+      if (bubble) {
+        const right = x + side * 0.88;
+        const fits = right + bubble.offsetWidth + 12 < canvas.clientWidth;
+        const left = fits ? right : Math.min(canvas.clientWidth - bubble.offsetWidth - 10, Math.max(10, x - bubble.offsetWidth / 2));
+        bubble.classList.toggle("below", !fits);
+        place(bubble, 0, 0, left, fits ? y - side * 0.35 : y + side * 0.68);
       }
+      field.happyOrigin = { x: x - side * 0.8, y: y - side * 0.42 };
     };
     raf = requestAnimationFrame(follow);
 
@@ -200,7 +231,11 @@ export function CompanionApp() {
       cancelAnimationFrame(raf);
       window.removeEventListener("pointermove", onPointer);
       window.removeEventListener("pointerdown", onPointer);
-      stage.stop();
+      window.removeEventListener("pointerup", releaseGaze);
+      window.removeEventListener("blur", resetGaze);
+      window.removeEventListener("pointercancel", resetGaze);
+      document.removeEventListener("pointerleave", resetGaze);
+      stage.dispose();
       field.stop();
     };
     // tuning is applied in a separate effect after the stage exists
@@ -209,11 +244,12 @@ export function CompanionApp() {
 
   useEffect(() => {
     stageRef.current?.setTuning(tuning);
-    saveTuning(tuning);
+    try { saveTuning(tuning); } catch { /* Storage disabled. */ }
   }, [tuning]);
 
   useEffect(() => {
-    saveVoice(voice);
+    try { saveVoice(voice); } catch { /* Storage disabled. */ }
+    if (voice.muted) speakRef.current?.stop();
   }, [voice]);
 
 
@@ -225,7 +261,7 @@ export function CompanionApp() {
       if (particlesRef.current) particlesRef.current.time = next;
     };
     sync();
-    localStorage.setItem(TIME_KEY, timeMode);
+    try { localStorage.setItem(TIME_KEY, timeMode); } catch { /* Storage disabled. */ }
     const timer = window.setInterval(sync, 30_000);
     return () => window.clearInterval(timer);
   }, [timeMode, ready]);
@@ -243,25 +279,11 @@ export function CompanionApp() {
       .catch(() => setNotice("记忆库暂时读不到，对话仍可继续。"));
   }, []);
 
-  const speak = useCallback(
-    (text: string) => {
-      speakRef.current?.stop();
-      speakRef.current = speakText(
-        text,
-        voice,
-        (value) => {
-          mouthRef.current = value;
-          if (live2dRef.current) live2dMouthRef.current = value;
-        },
-        (message) => setNotice(message),
-      );
-    },
-    [voice],
-  );
-
   const send = async () => {
     const text = input.trim();
     if (!text || busy) return;
+    const gesture = touch.takeGesture();
+    touch.cancel();
     setBusy(true);
     setInput("");
     setNotice("");
@@ -279,6 +301,7 @@ export function CompanionApp() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           message: text,
+          gesture,
           hour: new Date().getHours(),
           // Only send a personal key (and its model/baseUrl) when the visitor saved one.
           ...(api.apiKey.trim()
@@ -309,8 +332,9 @@ export function CompanionApp() {
       ]);
       if (data.memories) setMemories(data.memories);
       if (data.notice) setNotice(data.notice);
+      touch.cancel();
       applyEmotion(data.emotion ?? "neutral");
-      if (speechJa) speak(speechJa);
+      if (speechJa) speakLatest.current(speechJa, data.emotion ?? "neutral");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "对话失败");
       applyEmotion("pout");
@@ -366,8 +390,13 @@ export function CompanionApp() {
   };
 
   const clearHistory = async () => {
-    await fetch("/api/history", { method: "DELETE" });
+    const response = await fetch("/api/history", { method: "DELETE" }).catch(() => null);
+    if (!response?.ok) {
+      setNotice("对话记录清空失败，请稍后再试。");
+      return;
+    }
     setMessages([]);
+    setHistoryOpen(false);
   };
 
   const slider = (key: keyof Tuning, label: string, min: number, max: number, step: number) => (
@@ -388,7 +417,7 @@ export function CompanionApp() {
   );
 
   const visibleMessages = useMemo(() => messages.slice(-30), [messages]);
-  // On mobile (collapsed) show ONLY the latest Claude reply, from its first line.
+  // When collapsed show ONLY the latest Claude reply, from its first line.
   // The user's own lines stay hidden until "聊天记录" is expanded. While a new message is
   // waiting for its answer (last message is from the user) keep showing the previous reply.
   const collapsedKeepId = useMemo(() => {
@@ -421,48 +450,39 @@ export function CompanionApp() {
   useEffect(() => {
     const box = messagesRef.current;
     if (!box) return;
-    const collapsedMobile =
-      window.innerWidth < 760 && !box.closest(".chat-dock")?.classList.contains("history-open");
-    // Collapsed mobile view starts at the first line of the latest reply; otherwise show the newest message.
-    box.scrollTop = collapsedMobile ? 0 : box.scrollHeight;
+    const collapsed = !historyOpen;
+    // Collapsed view starts at the first line of the latest reply; otherwise show the newest message.
+    box.scrollTop = collapsed ? 0 : box.scrollHeight;
   }, [visibleMessages, busy, voice.showJapanese, historyOpen]);
 
   return (
-    <main className={`app time-${timeOfDay}`}>
-      <canvas ref={stageCanvas} className={`stage-canvas ${live2d ? "is-hidden" : ""}`} />
+    <main className={`app time-${timeOfDay}`} {...touch.handlers}>
+      <canvas aria-label="克劳德互动舞台，可拍头、抚摸头发、轻捏脸颊或拍肩" ref={stageCanvas} className={`stage-canvas ${live2d ? "is-hidden" : ""}`} />
       <canvas ref={particleCanvas} className="particle-canvas" />
-      {live2d ? <Live2DSample mouthRef={live2dMouthRef} /> : null}
+      {live2d ? <Live2DSample mouthRef={mouthRef} stageRef={liveStageRef} tuning={tuning}
+        timeOfDay={timeOfDay} emotion={emotion} onClose={() => setLive2d(false)} /> : null}
 
       {!ready && !loadError ? <div className="boot">正在点亮书房…</div> : null}
       {loadError ? <div className="boot error">{loadError}</div> : null}
 
-      {emotion === "shy" ? (
-        <div ref={blushRef} className="blush" style={{ left: stageRef.current?.headAnchor.x ?? 0, top: stageRef.current?.headAnchor.y ?? 0 }} />
-      ) : null}
-      {emotion === "thinking" ? (
-        <div
-          ref={thoughtRef}
-          className="thought"
-          style={{ left: (stageRef.current?.headAnchor.x ?? 0) + 36, top: (stageRef.current?.headAnchor.y ?? 0) - 78 }}
-        >
-          <span />
-          <span />
-          <b>……</b>
+      {reaction ? (
+        <div className="touch-bubble" role="status" ref={bubbleRef} data-gesture={reaction.gesture} data-zone={reaction.zone}>
+          {reaction.zh}
+          {voice.showJapanese && <small lang="ja">{reaction.ja}</small>}
         </div>
-      ) : null}
-      {emotion === "pout" ? (
-        <div ref={puffRef} className="puff" style={{ left: (stageRef.current?.headAnchor.x ?? 0) + 48, top: (stageRef.current?.headAnchor.y ?? 0) - 18 }}>
-          哼
-        </div>
+      ) : emotion === "thinking" ? (
+        <div ref={thoughtRef} className="thought"><span /><span /><b>……</b></div>
+      ) : emotion === "pout" ? (
+        <div ref={puffRef} className="puff">哼</div>
       ) : null}
 
       <header className="topbar">
         <div className="brand">
-          <p className="eyebrow">专属书房</p>
-          <h1>
-            <span className="brand-full">{persona.name}</span>
-            <span className="brand-short">克劳德</span>
-          </h1>
+          <Sunflower />
+          <div>
+            <h1>{displayName}的书房</h1>
+            <p className="eyebrow">CLAUDE’S STUDY</p>
+          </div>
         </div>
         <div className="top-actions">
           <div className="pills desktop-only" role="group" aria-label="时段">
@@ -474,7 +494,7 @@ export function CompanionApp() {
                 className={timeMode === mode ? "active" : ""}
                 onClick={() => setTimeMode(mode)}
               >
-                {label}
+                <Icon name={mode} size={16} />{label}
               </button>
             ))}
           </div>
@@ -482,12 +502,13 @@ export function CompanionApp() {
             <button
               type="button"
               className={"compact-btn" + (timeMenu ? " active" : "")}
+              aria-label="选择时段"
               aria-haspopup="menu"
               aria-expanded={timeMenu}
               data-testid="time-menu"
               onClick={() => setTimeMenu((value) => !value)}
             >
-              {TIME_ICON[timeMode]} {TIME_OPTIONS.find(([mode]) => mode === timeMode)?.[1]}
+              <Icon name={timeMode} /> <span>{TIME_OPTIONS.find(([mode]) => mode === timeMode)?.[1]}</span>
             </button>
             {timeMenu ? (
               <div className="time-menu" role="menu">
@@ -496,6 +517,7 @@ export function CompanionApp() {
                     key={mode}
                     type="button"
                     role="menuitemradio"
+                    data-testid={"menu-" + mode}
                     aria-checked={timeMode === mode}
                     className={timeMode === mode ? "active" : ""}
                     onClick={() => {
@@ -503,59 +525,73 @@ export function CompanionApp() {
                       setTimeMenu(false);
                     }}
                   >
-                    {TIME_ICON[mode]} {label}
+                    <Icon name={mode} /> {label}
                   </button>
                 ))}
               </div>
             ) : null}
           </div>
           <button type="button" className={"desktop-only" + (live2d ? " active" : "")} onClick={() => setLive2d((value) => !value)}>
-            {live2d ? "克劳德舞台" : "Live2D 示例"}
+            <Icon name="model" />{live2d ? "返回书房" : "Live2D 示例"}
           </button>
-          <button type="button" className="compact-btn" data-testid="open-tuning" onClick={() => setDrawer("tuning")}>
-            动作
+          <button type="button" className="compact-btn" aria-label="动作" data-testid="open-tuning" onClick={() => setDrawer("tuning")}>
+            <Icon name="sliders" /><span>动作</span>
           </button>
-          <button type="button" className="compact-btn" data-testid="open-memory" onClick={() => setDrawer("memory")}>
-            记忆
+          <button type="button" className="compact-btn" aria-label="记忆" data-testid="open-memory" onClick={() => setDrawer("memory")}>
+            <Icon name="memory" /><span>记忆</span>
           </button>
-          <button type="button" className="compact-btn" data-testid="open-settings" onClick={() => setDrawer("settings")}>
-            设置
+          <button type="button" className="compact-btn" aria-label="设置" data-testid="open-settings" onClick={() => setDrawer("settings")}>
+            <Icon name="settings" /><span>设置</span>
           </button>
         </div>
       </header>
       {timeMenu ? <button type="button" className="menu-scrim" aria-label="关闭时段菜单" onClick={() => setTimeMenu(false)} /> : null}
 
       <section className={"chat-dock" + (historyOpen ? " history-open" : "")}>
+        <div className="quick-actions" role="group" aria-label="与角色互动">
+          <button type="button" title="也可以直接轻拍头顶，按住左右滑动来摸头" data-testid="pat" aria-pressed={reaction?.zone === "head"} onClick={() => touch.trigger("head")}>
+            <Icon name="pat" />拍拍头
+          </button>
+          <button type="button" title="按住任一侧脸颊轻轻拖动，松手回弹" data-testid="pinch" aria-pressed={reaction?.gesture === "pinch"} onClick={() => touch.trigger("rightCheek")}>
+            <Icon name="pinch" />捏捏脸
+          </button>
+          <button type="button" title="也可以直接点一下肩膀" data-testid="shoulder" aria-pressed={reaction?.zone === "shoulder"} onClick={() => touch.trigger("shoulder")}>
+            <Icon name="shoulder" />拍拍肩
+          </button>
+        </div>
         <div className="chat-meta">
+          <h2>{historyOpen ? "聊天记录" : displayName}</h2>
           <span className="emotion-tag">{EMOTION_LABEL[emotion]}</span>
-          <span className="brain-label">{brainLabel}</span>
-          {visibleMessages.length > 1 ? (
-            <button
-              type="button"
-              className="history-toggle mobile-only"
-              data-testid="toggle-history"
-              onClick={() => setHistoryOpen((value) => !value)}
-            >
-              {historyOpen ? "收起记录" : "聊天记录"}
+          <div className="chat-tools">
+            <button type="button" aria-label={voice.muted ? "打开声音" : "静音"} title={voice.muted ? "打开声音" : "静音"}
+              onClick={() => {
+                if (!voice.muted) speakRef.current?.stop();
+                setVoice((prev) => ({ ...prev, muted: !prev.muted }));
+              }}>
+              <Icon name={voice.muted ? "mute" : "sound"} />
             </button>
-          ) : null}
-          <button
-            type="button"
-            data-testid="toggle-ja"
-            className={voice.showJapanese ? "active" : ""}
-            onClick={() => setVoice((prev) => ({ ...prev, showJapanese: !prev.showJapanese }))}
-          >
-            <span className="desktop-only">{voice.showJapanese ? "隐藏日语字幕" : "显示日语字幕"}</span>
-            <span className="mobile-only">{voice.showJapanese ? "隐藏字幕" : "日语字幕"}</span>
-          </button>
-          <button type="button" onClick={() => speakRef.current?.stop()}>
-            <span className="desktop-only">停止朗读</span>
-            <span className="mobile-only">停止</span>
-          </button>
+            {visibleMessages.length > 0 && (
+              <button type="button" title="停止朗读" aria-label="停止朗读" onClick={() => speakRef.current?.stop()}><Icon name="stop" /></button>
+            )}
+            <button type="button" data-testid="toggle-ja" aria-pressed={voice.showJapanese} aria-label="日语字幕"
+              title={voice.showJapanese ? "隐藏日语字幕" : "显示日语字幕"}
+              onClick={() => setVoice((prev) => ({ ...prev, showJapanese: !prev.showJapanese }))}>
+              <Icon name="captions" size={19} />
+            </button>
+            <button type="button" className="history-toggle" data-testid="toggle-history" aria-expanded={historyOpen}
+              onClick={() => setHistoryOpen((value) => !value)}>
+              <Icon name={historyOpen ? "close" : "history"} size={16} />{historyOpen ? "收起记录" : "聊天记录"}
+            </button>
+          </div>
         </div>
         <div className="messages" data-testid="messages" ref={messagesRef}>
           {visibleMessages.length === 0 ? (
-            <p className="empty">和克劳德说句话吧。她会记住你，也会用表情回应你。</p>
+            historyOpen ? <p className="empty">还没有聊天记录。</p> : (
+              <article className="assistant greeting">
+                <p>你来啦。拍拍头，或是捏捏脸？轻一点哦。</p>
+                {voice.showJapanese && <p className="speech-ja" lang="ja">いらっしゃい。頭をなでる？ ほっぺでもいいよ。そっとね。</p>}
+              </article>
+            )
           ) : (
             visibleMessages.map((message, index) => {
               const keep =
@@ -575,7 +611,7 @@ export function CompanionApp() {
                   </p>
                 ) : null}
                 {message.role === "assistant" && message.speechJa ? (
-                  <button type="button" className="replay" onClick={() => speak(message.speechJa || "")}>
+                  <button type="button" className="replay" onClick={() => speak(message.speechJa || "", message.emotion ?? "neutral")}>
                     再听一次
                   </button>
                 ) : null}
@@ -596,11 +632,11 @@ export function CompanionApp() {
             data-testid="chat-input"
             value={input}
             onChange={(event) => setInput(event.target.value)}
-            placeholder={`对${persona.name}说点什么…`}
+            aria-label="对话内容" placeholder={`对${displayName}说点什么…`}
             maxLength={2000}
           />
           <button type="submit" data-testid="chat-send" disabled={busy}>
-            {busy ? "思索中" : "送出"}
+            {busy ? "思索中" : "发送"}<Icon name="send" size={17} />
           </button>
         </form>
       </section>
@@ -614,6 +650,7 @@ export function CompanionApp() {
             关闭
           </button>
         </div>
+        <p className="tip">轻拍头顶，按住或来回滑动就能摸头。左右脸颊都可以轻轻拉动，松手后会回弹。也可以点一下肩膀。</p>
         {slider("scale", "大小", 0.7, 1.35, 0.01)}
         {slider("offsetX", "水平位置", -1, 1, 0.01)}
         {slider("offsetY", "垂直位置", -1, 1, 0.01)}
@@ -713,8 +750,8 @@ export function CompanionApp() {
             </li>
           ))}
         </ul>
-        <button type="button" className="ghost" onClick={() => void clearHistory()}>
-          清空今日对话
+        <button type="button" className="ghost" onClick={() => { if (window.confirm("确定清空所有对话记录吗？")) void clearHistory(); }}>
+          清空对话记录
         </button>
       </aside>
 
@@ -726,7 +763,7 @@ export function CompanionApp() {
           </button>
         </div>
         <div className="mobile-only settings-live2d">
-          <button type="button" className={live2d ? "active" : ""} onClick={() => setLive2d((value) => !value)}>
+          <button type="button" className={live2d ? "active" : ""} onClick={() => { setLive2d((value) => !value); setDrawer("none"); }}>
             {live2d ? "返回克劳德舞台" : "打开 Live2D 示例"}
           </button>
         </div>
@@ -734,6 +771,26 @@ export function CompanionApp() {
           <input type="checkbox" checked={voice.muted} onChange={(event) => setVoice({ ...voice, muted: event.target.checked })} />
           静音（仍保留嘴型）
         </label>
+        <div className="voice-preview">
+          <div className="emotion-row" role="group" aria-label="配音语气">
+            {([["natural", "自然"], ["soft", "轻柔"], ["bright", "轻快"]] as const).map(([id, label]) => (
+              <button type="button" key={id} aria-pressed={voice.delivery === id}
+                className={voice.delivery === id ? "active" : ""} data-testid={"delivery-" + id}
+                onClick={() => setVoice((prev) => ({ ...prev, delivery: id }))}>{label}</button>
+            ))}
+          </div>
+          <p className="hint">{voice.useCustomTts && voice.ttsEndpoint.trim()
+            ? "当前使用自定义语音，语气与节奏由该服务决定。"
+            : "说话时会随表情调整语速、音调和停顿。"}</p>
+          <div className="emotion-row">
+            <button type="button" data-testid="voice-preview" disabled={voice.muted}
+              onClick={() => speak("おかえり。今日は、どんな一日だった？")}>
+              <Icon name="sound" size={16} />试听
+            </button>
+            <button type="button" onClick={() => speakRef.current?.stop()}><Icon name="stop" size={16} />停止</button>
+            {voice.muted && <small>请先取消静音</small>}
+          </div>
+        </div>
         <label className="slider">
           <span>
             语速<em>{voice.rate.toFixed(2)}</em>

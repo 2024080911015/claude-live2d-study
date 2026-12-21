@@ -11,11 +11,11 @@ export type RigMetadata = {
 export const FALLBACK_RIG: RigMetadata = {
   width: 768,
   height: 1024,
-  leftEye: { x: 0.4336, y: 0.1914 },
-  rightEye: { x: 0.5365, y: 0.1904 },
-  mouth: { x: 0.4844, y: 0.249 },
-  faceCenter: { x: 0.4844, y: 0.2168 },
-  neckPivot: { x: 0.4844, y: 0.3086 },
+  leftEye: { x: 343 / 768, y: 195 / 1024 },
+  rightEye: { x: 418 / 768, y: 190 / 1024 },
+  mouth: { x: 383 / 768, y: 243 / 1024 },
+  faceCenter: { x: 382 / 768, y: 222 / 1024 },
+  neckPivot: { x: 384 / 768, y: 307 / 1024 },
 };
 
 export const EXPRESSION_FILES = {

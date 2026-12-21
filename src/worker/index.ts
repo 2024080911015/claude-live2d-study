@@ -1,5 +1,6 @@
 import { detectEmotion, isEmotion } from "../lib/emotion";
 import { buildSystemPrompt, emotionSpeechJa, fallbackReply } from "../lib/fallback";
+import { parseGesture } from "../lib/interactionContext";
 import { extractMemories } from "../lib/memoryExtract";
 import { DEFAULT_PERSONA, type Emotion } from "../lib/types";
 import { synthesizeJapaneseSpeech } from "./edgeTts";
@@ -284,6 +285,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const message = clip(body?.message, 2000);
     if (!message) return json({ error: "请先写下一句话" }, { status: 400, cookie });
+    const gesture = parseGesture(body?.gesture);
 
     const hourRaw = typeof body?.hour === "number" ? body.hour : new Date().getUTCHours();
     const hour = Math.min(23, Math.max(0, Math.floor(hourRaw)));
@@ -314,10 +316,13 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
     const remembered: string[] = [];
 
     if (config) {
+      const system = buildSystemPrompt(persona, memories, gesture);
+      // On touch turns, only extract memories from the user's own text below.
+      // A model may otherwise infer a lasting preference from a single gesture.
       try {
         const result = await completeChat({
           config,
-          system: buildSystemPrompt(persona, memories),
+          system,
           history,
           message,
           transport: relayTransport(env, config, request),
@@ -326,7 +331,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
         speechJa = result.speechJa;
         emotion = result.emotion;
         source = "llm";
-        for (const item of result.remember) {
+        for (const item of gesture ? [] : result.remember) {
           const saved = await addMemory(env.DB, owner, item.slice(0, 200), "auto");
           if (saved) remembered.push(saved.content);
         }
@@ -337,7 +342,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
           try {
             const result = await completeChat({
               config: envConfig,
-              system: buildSystemPrompt(persona, memories),
+              system,
               history,
               message,
               transport: relayTransport(env, envConfig, request),
@@ -347,7 +352,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
             emotion = result.emotion;
             source = "llm";
             recovered = true;
-            for (const item of result.remember) {
+            for (const item of gesture ? [] : result.remember) {
               const saved = await addMemory(env.DB, owner, item.slice(0, 200), "auto");
               if (saved) remembered.push(saved.content);
             }
@@ -369,6 +374,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
     if (!reply) {
       const local = fallbackReply({
         message,
+        gesture,
         persona,
         memories,
         historyCount: history.length,
