@@ -122,7 +122,7 @@ npx wrangler secret put OPENAI_MODEL      # 可选，例如 gpt-4o-mini
 
 所有立绘与背景均位于 `public/assets/`：
 
-- 角色差分（透明底 WebP，由原始 PNG 以 q95 高质量转换，建议保持同分辨率与像素对齐）：`claude_neutral.png`、`claude_blink.png`、`claude_talk.webp`、`claude_happy.png`、`claude_shy.png`、`claude_pout.png`
+- 角色差分（透明底 WebP，由原始 PNG 以 q95 高质量转换，建议保持同分辨率与像素对齐）：`claude_neutral.webp`、`claude_blink.webp`、`claude_talk.webp`、`claude_happy.webp`、`claude_shy.webp`、`claude_pout.webp`
 - 书房背景：`bg_day.webp`、`bg_dusk.webp`、`bg_night.webp`
 - 眼部/嘴部混合区域与呼吸锚点：`rig_metadata.json`
 
