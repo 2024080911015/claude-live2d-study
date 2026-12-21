@@ -111,7 +111,7 @@ npm run deploy
 ```bash
 npx wrangler secret put OPENAI_API_KEY
 npx wrangler secret put OPENAI_BASE_URL   # 可选，例如 https://api.openai.com/v1
-npx wrangler secret put OPENAI_MODEL      # 可选，例如 gpt-4o-mini
+npx wrangler secret put OPENAI_MODEL      # 可选，例如 gpt-6-luna
 ```
 
 也可以不配服务端 Secret，直接在网页右上角「设置」抽屉里填写你自己的 Base URL、API Key 和模型名（仅保存在当前浏览器）。

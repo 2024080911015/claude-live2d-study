@@ -4,6 +4,8 @@ import type { ChatMessage, Emotion } from "../lib/types";
 import type { Env } from "./env";
 import { normalizeChatBase, safeFetch } from "./safeFetch";
 
+export const DEFAULT_MODEL = "gpt-6-luna";
+
 export type LlmConfig = {
   apiKey: string;
   baseUrl: string;
@@ -16,7 +18,7 @@ export function envLlmConfig(env: Env): LlmConfig | null {
   return {
     apiKey,
     baseUrl: normalizeChatBase(env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1"),
-    model: env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
+    model: env.OPENAI_MODEL?.trim() || DEFAULT_MODEL,
   };
 }
 
@@ -72,6 +74,8 @@ export async function completeChat(input: {
     ...input.history.slice(-12).map((item) => ({ role: item.role, content: item.content })),
     { role: "user", content: input.message },
   ];
+  // Newer reasoning models (e.g. gpt-6-luna) reject any temperature other than the default (1),
+  // so temperature is intentionally omitted and the model default is used.
   const { response, bytes } = await safeFetch(
     endpoint,
     {
@@ -82,7 +86,6 @@ export async function completeChat(input: {
       },
       body: JSON.stringify({
         model: input.config.model,
-        temperature: 0.8,
         messages,
       }),
     },

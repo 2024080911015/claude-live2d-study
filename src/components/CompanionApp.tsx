@@ -31,10 +31,10 @@ const EMOTION_LABEL: Record<Emotion, string> = {
 function loadApi(): ApiSettings {
   try {
     const raw = localStorage.getItem(API_KEY);
-    if (!raw) return { apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" };
-    return { apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini", ...JSON.parse(raw) };
+    if (!raw) return { apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna" };
+    return { apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna", ...JSON.parse(raw) };
   } catch {
-    return { apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" };
+    return { apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna" };
   }
 }
 
@@ -58,7 +58,7 @@ export function CompanionApp() {
   const [drawer, setDrawer] = useState<Drawer>("none");
   const [tuning, setTuning] = useState<Tuning>(DEFAULT_TUNING);
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
-  const [api, setApi] = useState<ApiSettings>({ apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" });
+  const [api, setApi] = useState<ApiSettings>({ apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna" });
   const [persona, setPersona] = useState<Persona>(DEFAULT_PERSONA);
   const [draftPersona, setDraftPersona] = useState<Persona>(DEFAULT_PERSONA);
   const [memories, setMemories] = useState<MemoryItem[]>([]);

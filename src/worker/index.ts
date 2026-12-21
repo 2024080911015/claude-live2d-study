@@ -5,7 +5,7 @@ import { DEFAULT_PERSONA, type Emotion } from "../lib/types";
 import { synthesizeJapaneseSpeech } from "./edgeTts";
 import type { Env } from "./env";
 import { clip, json, rateLimit, rejectCrossSite } from "./http";
-import { completeChat, envLlmConfig, type LlmConfig } from "./llm";
+import { completeChat, DEFAULT_MODEL, envLlmConfig, type LlmConfig } from "./llm";
 import { resolveOwner } from "./owner";
 import { normalizeChatBase, safeFetch } from "./safeFetch";
 import {
@@ -26,7 +26,7 @@ function userLlmConfig(body: Record<string, unknown>): LlmConfig | null {
   return {
     apiKey,
     baseUrl: normalizeChatBase(clip(body.baseUrl, 300) || "https://api.openai.com/v1"),
-    model: clip(body.model, 80) || "gpt-4o-mini",
+    model: clip(body.model, 80) || DEFAULT_MODEL,
   };
 }
 

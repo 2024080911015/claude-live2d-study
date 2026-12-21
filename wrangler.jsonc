@@ -15,6 +15,10 @@
       "database_id": "3cb1a948-b3b6-4e84-b75c-91aff03fd71f"
     }
   ],
+  "vars": {
+    "OPENAI_BASE_URL": "https://api.openai.com/v1",
+    "OPENAI_MODEL": "gpt-6-luna"
+  },
   "routes": [
     {
       "pattern": "claude.ourforever.org",
