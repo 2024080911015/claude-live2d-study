@@ -37,6 +37,8 @@ export class ParticleField {
   private lastTime = 0;
   time: TimeOfDay = "day";
   emotion: Emotion = "neutral";
+  // Where happy hearts/stars appear; set beside the head so they never cover the face.
+  happyOrigin: { x: number; y: number } | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d");
@@ -189,7 +191,11 @@ export class ParticleField {
 
     if (this.emotion === "happy" && now - this.lastHappyBurst > 450 && this.particles.length < 160) {
       this.lastHappyBurst = now;
-      this.burst(Math.random() < 0.5 ? "heart" : "star", canvas.clientWidth * 0.5, canvas.clientHeight * 0.42);
+      this.burst(
+        Math.random() < 0.5 ? "heart" : "star",
+        this.happyOrigin?.x ?? canvas.clientWidth * 0.72,
+        this.happyOrigin?.y ?? canvas.clientHeight * 0.22,
+      );
     }
     // Compact in place (no new array allocation per frame).
     let alive = 0;

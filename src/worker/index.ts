@@ -171,7 +171,14 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
     await addMessage(env.DB, owner, "user", message);
 
     const extracted = extractMemories(message);
-    const config = (body ? userLlmConfig(body) : null) ?? envLlmConfig(env);
+    // A key typed into the browser settings is only an optional override. If that custom
+    // key/base URL/model fails (invalid key, stale model name such as gpt-4o-mini, bad URL),
+    // fall back to the site's own configured model (env OPENAI_MODEL, gpt-6-luna) instead of
+    // dropping straight to the local scripted replies. Without a custom key the browser's
+    // model/baseUrl values are ignored entirely.
+    const userConfig = body ? userLlmConfig(body) : null;
+    const envConfig = envLlmConfig(env);
+    const config = userConfig ?? envConfig;
     let reply = "";
     let speechJa = "";
     let emotion: Emotion = "neutral";
@@ -196,7 +203,31 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
           if (saved) remembered.push(saved.content);
         }
       } catch {
-        notice = "云端模型暂时不可用，已改由书房里的克劳德继续陪你说话。";
+        let recovered = false;
+        if (userConfig && envConfig) {
+          try {
+            const result = await completeChat({
+              config: envConfig,
+              system: buildSystemPrompt(persona, memories),
+              history,
+              message,
+            });
+            reply = result.reply;
+            speechJa = result.speechJa;
+            emotion = result.emotion;
+            source = "llm";
+            recovered = true;
+            for (const item of result.remember) {
+              const saved = await addMemory(env.DB, owner, item.slice(0, 200), "auto");
+              if (saved) remembered.push(saved.content);
+            }
+          } catch {
+            recovered = false;
+          }
+        }
+        if (!recovered) {
+          notice = "云端模型暂时不可用，已改由书房里的克劳德继续陪你说话。";
+        }
       }
     }
 

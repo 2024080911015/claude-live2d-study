@@ -376,15 +376,28 @@ export class ClaudeStage {
     const breathAmp = this.tuning.breath;
     const breath = Math.sin(time * 1.7) * 0.5 + 0.5;
     const sway = Math.sin(time * 0.7) * breathAmp;
-    const mobile = this.canvas.clientWidth < 720;
+    const mobile = this.canvas.clientWidth < 760 && this.canvas.clientHeight > this.canvas.clientWidth;
     const topSafe = height * (mobile ? 0.2 : 0.14);
-    const charH = Math.min(height - topSafe - height * 0.02, height * (mobile ? 0.78 : 0.92) * this.tuning.scale);
+    let charH = Math.min(height - topSafe - height * 0.02, height * (mobile ? 0.78 : 0.92) * this.tuning.scale);
+    if (mobile) {
+      // Portrait phones: size the character so head + upper torso fit in the visible band
+      // between the slim top bar (~64px) and the compact bottom chat dock (~35% of height).
+      charH = height * 0.7 * this.tuning.scale;
+    }
     const charW = charH * (this.rig.width / this.rig.height);
     const x = width * 0.5 - charW * 0.5 + this.tuning.offsetX * width * 0.25 + sway * width * 0.012;
-    const y = Math.max(
+    let y = Math.max(
       topSafe,
       height - charH * 0.98 + this.tuning.offsetY * height * 0.2 - breath * breathAmp * height * 0.008,
     );
+    if (mobile) {
+      const dpr = height / Math.max(1, this.canvas.clientHeight);
+      const topBarBottom = 66 * dpr;
+      // Put the face centre around 27% of the viewport height.
+      y = height * 0.27 - this.rig.faceCenter.y * charH + this.tuning.offsetY * height * 0.1;
+      y = Math.max(y, topBarBottom - 0.02 * charH);
+      y -= breath * breathAmp * height * 0.004;
+    }
 
     const cols = this.cols;
     const rows = this.rows;

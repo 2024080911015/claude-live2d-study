@@ -22,20 +22,75 @@ export function envLlmConfig(env: Env): LlmConfig | null {
   };
 }
 
-function parseModelJson(raw: string): { reply: string; speechJa: string; emotion: Emotion; remember: string[] } | null {
-  const trimmed = raw.trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
+type ParsedReply = { reply: string; speechJa: string; emotion: Emotion; remember: string[] };
+
+/** Extract every balanced top-level {...} block from text (ignoring braces inside strings). */
+function extractJsonObjects(text: string): Array<{ start: number; end: number; text: string }> {
+  const out: Array<{ start: number; end: number; text: string }> = [];
+  let depth = 0;
+  let begin = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"' && depth > 0) {
+      inString = true;
+    } else if (ch === "{") {
+      if (depth === 0) begin = i;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && begin >= 0) {
+        out.push({ start: begin, end: i + 1, text: text.slice(begin, i + 1) });
+        begin = -1;
+      }
+    }
+  }
+  return out;
+}
+
+function lenientJson(text: string): Record<string, unknown> | null {
   try {
-    const data = JSON.parse(trimmed.slice(start, end + 1)) as {
-      reply?: unknown;
-      speech_ja?: unknown;
-      speechJa?: unknown;
-      emotion?: unknown;
-      remember?: unknown;
-    };
-    if (typeof data.reply !== "string" || !data.reply.trim()) return null;
+    const value = JSON.parse(text) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    // Trailing commas are the most common slip.
+    try {
+      const value = JSON.parse(text.replace(/,\s*([}\]])/g, "$1")) as unknown;
+      return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function stripFences(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+}
+
+function parseModelJson(raw: string): ParsedReply | null {
+  const cleaned = stripFences(raw);
+  const blocks = extractJsonObjects(cleaned);
+  for (const block of blocks) {
+    const data = lenientJson(block.text);
+    if (!data) continue;
+    let reply = typeof data.reply === "string" ? data.reply.trim() : "";
+    if (!reply) {
+      // Some answers put the Chinese line before the JSON object that only carries speech_ja / emotion.
+      const before = stripFences(cleaned.slice(0, block.start)).replace(/```(?:json)?/gi, "").trim();
+      if (before && !before.includes("{")) reply = before;
+    }
+    if (!reply) continue;
     const remember = Array.isArray(data.remember)
       ? data.remember
           .filter((item): item is string => typeof item === "string")
@@ -51,14 +106,68 @@ function parseModelJson(raw: string): { reply: string; speechJa: string; emotion
           ? data.speechJa
           : "";
     return {
-      reply: data.reply.trim().slice(0, 1200),
+      reply: reply.slice(0, 1200),
       speechJa: speechRaw.trim().slice(0, 800) || emotionSpeechJa(emotion),
       emotion,
       remember,
     };
-  } catch {
-    return null;
   }
+  return null;
+}
+
+function contentToText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : typeof (part as { text?: unknown })?.text === "string" ? (part as { text: string }).text : ""))
+      .join("");
+  }
+  return "";
+}
+
+export class LlmError extends Error {
+  status: number;
+  constructor(message: string, status = 0) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function requestOnce(config: LlmConfig, messages: Array<{ role: string; content: string }>, extra: Record<string, unknown>) {
+  const base = normalizeChatBase(config.baseUrl);
+  const endpoint = `${base}/chat/completions`;
+  const { response, bytes } = await safeFetch(
+    endpoint,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages,
+        ...extra,
+      }),
+    },
+    1_000_000,
+  );
+  const text = new TextDecoder().decode(bytes);
+  if (!response.ok) {
+    throw new LlmError(`模型服务返回 ${response.status}`, response.status);
+  }
+  let payload: {
+    choices?: Array<{ message?: { content?: unknown; refusal?: unknown }; finish_reason?: string }>;
+  };
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new LlmError("模型服务返回了无法解析的内容", 502);
+  }
+  return {
+    content: contentToText(payload.choices?.[0]?.message?.content),
+    finish: payload.choices?.[0]?.finish_reason ?? "",
+  };
 }
 
 export async function completeChat(input: {
@@ -66,9 +175,7 @@ export async function completeChat(input: {
   system: string;
   history: ChatMessage[];
   message: string;
-}): Promise<{ reply: string; speechJa: string; emotion: Emotion; remember: string[] }> {
-  const base = normalizeChatBase(input.config.baseUrl);
-  const endpoint = `${base}/chat/completions`;
+}): Promise<ParsedReply> {
   const messages = [
     { role: "system", content: input.system },
     ...input.history.slice(-12).map((item) => ({ role: item.role, content: item.content })),
@@ -76,32 +183,31 @@ export async function completeChat(input: {
   ];
   // Newer reasoning models (e.g. gpt-6-luna) reject any temperature other than the default (1),
   // so temperature is intentionally omitted and the model default is used.
-  const { response, bytes } = await safeFetch(
-    endpoint,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${input.config.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: input.config.model,
-        messages,
-      }),
-    },
-    1_000_000,
-  );
-  if (!response.ok) {
-    throw new Error("模型服务暂时不可用");
+  // Ask for a JSON object; if a custom endpoint rejects response_format, retry without it.
+  let result: { content: string; finish: string };
+  try {
+    result = await requestOnce(input.config, messages, { response_format: { type: "json_object" } });
+  } catch (error) {
+    if (error instanceof LlmError && (error.status === 400 || error.status === 404 || error.status === 422)) {
+      result = await requestOnce(input.config, messages, {});
+    } else if (!(error instanceof LlmError) || error.status === 429 || error.status >= 500) {
+      // One retry for transient network errors / rate limits / upstream 5xx.
+      result = await requestOnce(input.config, messages, {});
+    } else {
+      throw error;
+    }
   }
-  const text = new TextDecoder().decode(bytes);
-  const payload = JSON.parse(text) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = payload.choices?.[0]?.message?.content ?? "";
-  const parsed = parseModelJson(content);
+  if (!result.content.trim() && result.finish === "length") {
+    // Reasoning models occasionally spend the whole budget thinking; give it one more try.
+    result = await requestOnce(input.config, messages, {});
+  }
+  const parsed = parseModelJson(result.content);
   if (parsed) return parsed;
-  const reply = content.trim().slice(0, 1200);
-  if (!reply) throw new Error("模型没有返回可用内容");
+  // Plain-text answer: never show raw JSON fragments to the user.
+  const reply = stripFences(result.content)
+    .replace(/\{[\s\S]*\}\s*$/, "")
+    .trim()
+    .slice(0, 1200);
+  if (!reply) throw new LlmError("模型没有返回可用内容", 502);
   return { reply, speechJa: emotionSpeechJa("neutral"), emotion: "neutral", remember: [] };
 }

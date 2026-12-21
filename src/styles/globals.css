@@ -395,3 +395,167 @@ button:disabled { opacity: 0.6; cursor: wait; }
   }
   .messages { max-height: 26vh; }
 }
+
+.brand-short, .mobile-only { display: none; }
+
+.emotion-tag {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--gold-soft);
+}
+
+.menu-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.time-menu-wrap { position: relative; }
+
+.time-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 112px;
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: rgba(30, 17, 13, 0.97);
+  box-shadow: var(--shadow);
+}
+
+.time-menu button { text-align: left; white-space: nowrap; }
+
+.settings-live2d { margin-bottom: 12px; }
+
+/* ---------- Mobile portrait: slim top bar, clear stage, compact chat dock ---------- */
+@media (max-width: 759px) {
+  .desktop-only { display: none !important; }
+  .mobile-only { display: inline-flex; }
+  .brand-short { display: inline; }
+  .brand-full { display: none; }
+  .settings-live2d.mobile-only { display: block; }
+
+  .topbar {
+    top: max(6px, env(safe-area-inset-top));
+    left: 8px;
+    right: 8px;
+    height: 50px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px 5px 14px;
+    border-radius: 16px;
+    flex-wrap: nowrap;
+  }
+  .topbar .brand { min-width: 0; flex: 0 0 auto; }
+  .topbar h1 { font-size: 18px; white-space: nowrap; }
+  .topbar .eyebrow { display: none; }
+
+  .top-actions {
+    flex-wrap: nowrap;
+    gap: 5px;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+  .top-actions .compact-btn {
+    padding: 6px 9px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .chat-dock {
+    left: 8px;
+    right: 8px;
+    bottom: max(6px, env(safe-area-inset-bottom));
+    padding: 7px 9px 8px;
+    border-radius: 18px;
+    max-height: 36dvh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .chat-meta {
+    flex-wrap: nowrap;
+    gap: 6px;
+    margin-bottom: 6px;
+    font-size: 12px;
+    overflow: hidden;
+  }
+  .chat-meta button { padding: 3px 9px; font-size: 12px; white-space: nowrap; }
+  .chat-meta .emotion-tag { padding: 2px 8px; flex: 0 0 auto; }
+  .chat-meta .brain-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .history-toggle { margin-left: auto; }
+
+  .messages {
+    max-height: none;
+    flex: 0 1 auto;
+    min-height: 0;
+    gap: 6px;
+  }
+  .messages article {
+    max-width: 100%;
+    padding: 6px 9px;
+    font-size: 14px;
+  }
+  .messages article.user { max-width: 88%; }
+  .messages strong { font-size: 10px; }
+  .speech-ja { font-size: 11.5px; margin-top: 4px !important; }
+  .replay { margin-top: 4px; padding: 2px 8px; font-size: 11px; }
+
+  /* Collapsed: only the latest exchange is shown; older turns are hidden until expanded. */
+  .chat-dock:not(.history-open) .messages article.older { display: none; }
+  .chat-dock:not(.history-open) .messages article.assistant {
+    max-height: 19dvh;
+    overflow: auto;
+  }
+  .chat-dock:not(.history-open) .messages article.user {
+    max-height: 3.2em;
+    overflow: hidden;
+  }
+  .chat-dock:not(.history-open) .messages article.user p {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .chat-dock.history-open .messages { max-height: 22dvh; }
+
+  .notice { margin-top: 5px; font-size: 12px; }
+
+  .composer { margin-top: 6px; flex-wrap: nowrap; gap: 6px; }
+  .composer input { padding: 8px 11px; font-size: 14px; }
+  .composer button { padding: 7px 14px; white-space: nowrap; }
+
+  .blush { width: 70px; height: 34px; }
+  .thought { min-width: 56px; padding: 5px 9px; font-size: 13px; }
+  .live2d-note { bottom: 36dvh; }
+}
+
+@media (max-width: 360px) {
+  .top-actions .compact-btn { padding: 6px 7px; font-size: 12px; }
+  .topbar h1 { font-size: 16px; }
+}
+
+@media (max-width: 759px) {
+  /* Collapsed mobile view: keep the latest reply readable without a clipped trailing button. */
+  .chat-dock:not(.history-open) .messages .replay { display: none; }
+  .chat-dock:not(.history-open) .messages article.assistant {
+    max-height: 20dvh;
+  }
+}
