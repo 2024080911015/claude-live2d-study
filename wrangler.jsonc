@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "claude-study",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "claude-study-db",
+      "database_id": "3cb1a948-b3b6-4e84-b75c-91aff03fd71f"
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "claude.ourforever.org",
+      "custom_domain": true
+    }
+  ]
+}

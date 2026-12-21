@@ -1,0 +1,70 @@
+{
+  "image": "claude_neutral.png",
+  "width": 768,
+  "height": 1024,
+  "coordinateSystem": "normalized 0..1, origin top-left, x right, y down; leftEye/rightEye are named from the viewer's perspective (leftEye = eye on the image's left)",
+  "leftEye": {
+    "x": 0.4336,
+    "y": 0.1914,
+    "px": [
+      333,
+      196
+    ]
+  },
+  "rightEye": {
+    "x": 0.5365,
+    "y": 0.1904,
+    "px": [
+      412,
+      195
+    ]
+  },
+  "mouth": {
+    "x": 0.4844,
+    "y": 0.249,
+    "px": [
+      372,
+      255
+    ]
+  },
+  "faceCenter": {
+    "x": 0.4844,
+    "y": 0.2168,
+    "px": [
+      372,
+      222
+    ]
+  },
+  "neckPivot": {
+    "x": 0.4844,
+    "y": 0.3086,
+    "px": [
+      372,
+      316
+    ]
+  },
+  "expressions": {
+    "neutral": "claude_neutral.png",
+    "blink": "claude_blink.png",
+    "talk": "claude_talk.png",
+    "happy": "claude_happy.png",
+    "shy": "claude_shy.png",
+    "pout": "claude_pout.png"
+  },
+  "backgrounds": {
+    "day": "bg_day.jpg",
+    "dusk": "bg_dusk.jpg",
+    "night": "bg_night.jpg"
+  },
+  "alignment": {
+    "method": "OpenCV findTransformECC (euclidean) of each variant to neutral, measured on body region excluding face; variants shifted ~1-2.5 px vertically before correction",
+    "residualShiftPx": "<=0.1",
+    "alphaIoUvsNeutral": {
+      "blink": 0.9836,
+      "talk": 0.9863,
+      "happy": 0.9873,
+      "shy": 0.9872,
+      "pout": 0.9911
+    }
+  }
+}
