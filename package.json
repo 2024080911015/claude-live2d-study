@@ -7,7 +7,7 @@
     "dev": "vite",
     "dev:worker": "wrangler dev",
     "build": "vite build && npm run build:worker",
-    "build:worker": "esbuild src/worker/index.ts --bundle --format=esm --target=es2022 --outfile=dist-worker/worker.js",
+    "build:worker": "esbuild src/worker/index.ts --bundle --format=esm --external:cloudflare:workers --target=es2022 --outfile=dist-worker/worker.js",
     "deploy": "npm run build && wrangler deploy",
     "db:migrate": "wrangler d1 migrations apply claude-study-db --remote",
     "db:migrate:local": "wrangler d1 migrations apply claude-study-db --local",

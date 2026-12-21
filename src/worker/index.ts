@@ -5,7 +5,10 @@ import { DEFAULT_PERSONA, type Emotion } from "../lib/types";
 import { synthesizeJapaneseSpeech } from "./edgeTts";
 import type { Env } from "./env";
 import { clip, json, rateLimit, rejectCrossSite } from "./http";
-import { completeChat, DEFAULT_MODEL, envLlmConfig, type LlmConfig } from "./llm";
+import { completeChat, DEFAULT_MODEL, describeLlmError, envLlmConfig, type LlmConfig, type LlmTransport } from "./llm";
+import { LlmRelay } from "./llmRelay";
+
+export { LlmRelay };
 import { resolveOwner } from "./owner";
 import { normalizeChatBase, safeFetch } from "./safeFetch";
 import {
@@ -19,6 +22,72 @@ import {
   savePersona,
   updateMemory,
 } from "./store";
+
+const RELAY_NAME = "us-llm-proxy";
+const RELAY_ORIGIN = "https://llm-relay.internal";
+
+/** Stub of the US-jurisdiction relay Durable Object (always runs in a US data center). */
+function usRelayStub(env: Env): DurableObjectStub | null {
+  const ns = env.LLM_RELAY;
+  if (!ns) return null;
+  try {
+    // "us" jurisdiction is supported by the runtime; older @cloudflare/workers-types only list "eu".
+    const us = ns.jurisdiction("us" as Parameters<DurableObjectNamespace["jurisdiction"]>[0]);
+    return us.get(us.idFromName(RELAY_NAME));
+  } catch {
+    return null;
+  }
+}
+
+function isOfficialOpenAi(baseUrl: string): boolean {
+  try {
+    return new URL(normalizeChatBase(baseUrl)).hostname.toLowerCase() === "api.openai.com";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Route calls to api.openai.com through the US relay. If the relay itself fails (binding
+ * missing, DO error), fall back to a direct fetch so non-HK visitors still get served.
+ * Custom third-party endpoints keep the direct path.
+ */
+function relayTransport(env: Env, config: LlmConfig): LlmTransport {
+  const stub = usRelayStub(env);
+  if (!stub || !isOfficialOpenAi(config.baseUrl)) return safeFetch;
+  return async (url, init, maxBytes) => {
+    try {
+      const headers = new Headers(init.headers as HeadersInit | undefined);
+      headers.set("x-relay-target", url);
+      const response = await stub.fetch(`${RELAY_ORIGIN}/forward`, {
+        method: "POST",
+        headers,
+        body: typeof init.body === "string" ? init.body : undefined,
+      });
+      if (response.headers.get("x-relay-error") === "1" || (response.status === 404 && !response.headers.get("x-relay-colo"))) {
+        return safeFetch(url, init, maxBytes);
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength > maxBytes) throw new Error("外部服务返回内容过大");
+      return { response, bytes };
+    } catch (error) {
+      if (error instanceof Error && /过大/.test(error.message)) throw error;
+      return safeFetch(url, init, maxBytes);
+    }
+  };
+}
+
+async function relayLocation(env: Env): Promise<{ colo: string; loc: string; jurisdiction: string } | null> {
+  const stub = usRelayStub(env);
+  if (!stub) return null;
+  try {
+    const res = await stub.fetch(`${RELAY_ORIGIN}/where`);
+    if (!res.ok) return null;
+    return (await res.json()) as { colo: string; loc: string; jurisdiction: string };
+  } catch {
+    return null;
+  }
+}
 
 function userLlmConfig(body: Record<string, unknown>): LlmConfig | null {
   const apiKey = clip(body.apiKey, 300);
@@ -51,7 +120,16 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
   const method = request.method.toUpperCase();
 
   if (pathname === "/api/status" && method === "GET") {
-    return json({ llmConfigured: Boolean(envLlmConfig(env)) });
+    const cf = (request as Request & { cf?: { colo?: string; country?: string } }).cf;
+    const relay = await relayLocation(env);
+    return json({
+      llmConfigured: Boolean(envLlmConfig(env)),
+      model: env.OPENAI_MODEL?.trim() || DEFAULT_MODEL,
+      edgeColo: cf?.colo ?? "",
+      relay: relay
+        ? { enabled: true, colo: relay.colo, country: relay.loc, jurisdiction: relay.jurisdiction }
+        : { enabled: false },
+    });
   }
 
   if (pathname === "/api/bootstrap" && method === "GET") {
@@ -184,6 +262,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
     let emotion: Emotion = "neutral";
     let source: "llm" | "fallback" = "fallback";
     let notice = "";
+    let failure: unknown = null;
     const remembered: string[] = [];
 
     if (config) {
@@ -193,6 +272,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
           system: buildSystemPrompt(persona, memories),
           history,
           message,
+          transport: relayTransport(env, config),
         });
         reply = result.reply;
         speechJa = result.speechJa;
@@ -202,7 +282,8 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
           const saved = await addMemory(env.DB, owner, item.slice(0, 200), "auto");
           if (saved) remembered.push(saved.content);
         }
-      } catch {
+      } catch (error) {
+        failure = error;
         let recovered = false;
         if (userConfig && envConfig) {
           try {
@@ -211,6 +292,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
               system: buildSystemPrompt(persona, memories),
               history,
               message,
+              transport: relayTransport(env, envConfig),
             });
             reply = result.reply;
             speechJa = result.speechJa;
@@ -221,14 +303,19 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
               const saved = await addMemory(env.DB, owner, item.slice(0, 200), "auto");
               if (saved) remembered.push(saved.content);
             }
-          } catch {
+          } catch (retryError) {
             recovered = false;
+            failure = retryError;
           }
         }
         if (!recovered) {
-          notice = "云端模型暂时不可用，已改由书房里的克劳德继续陪你说话。";
+          notice = `云端模型暂时不可用，已改由书房里的克劳德继续陪你说话。（错误 ${describeLlmError(failure)}）`;
         }
       }
+    }
+
+    if (!config) {
+      notice = "云端模型暂时不可用，已改由书房里的克劳德继续陪你说话。（错误 未配置密钥）";
     }
 
     if (!reply) {

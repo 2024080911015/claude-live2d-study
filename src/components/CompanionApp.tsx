@@ -388,11 +388,14 @@ export function CompanionApp() {
   );
 
   const visibleMessages = useMemo(() => messages.slice(-30), [messages]);
-  // On mobile (collapsed) show the latest exchange: the last assistant reply plus the user line before it.
-  const latestCount = useMemo(() => {
-    const last = visibleMessages[visibleMessages.length - 1];
-    const prev = visibleMessages[visibleMessages.length - 2];
-    return last?.role === "assistant" && prev?.role === "user" ? 2 : 1;
+  // On mobile (collapsed) show ONLY the latest Claude reply, from its first line.
+  // The user's own lines stay hidden until "聊天记录" is expanded. While a new message is
+  // waiting for its answer (last message is from the user) keep showing the previous reply.
+  const collapsedKeepId = useMemo(() => {
+    for (let i = visibleMessages.length - 1; i >= 0; i -= 1) {
+      if (visibleMessages[i].role === "assistant") return visibleMessages[i].id;
+    }
+    return null; // no reply yet: fall back to showing the latest user line
   }, [visibleMessages]);
 
   const saveCustomApi = () => {
@@ -418,8 +421,11 @@ export function CompanionApp() {
   useEffect(() => {
     const box = messagesRef.current;
     if (!box) return;
-    box.scrollTop = box.scrollHeight;
-  }, [visibleMessages, busy, voice.showJapanese]);
+    const collapsedMobile =
+      window.innerWidth < 760 && !box.closest(".chat-dock")?.classList.contains("history-open");
+    // Collapsed mobile view starts at the first line of the latest reply; otherwise show the newest message.
+    box.scrollTop = collapsedMobile ? 0 : box.scrollHeight;
+  }, [visibleMessages, busy, voice.showJapanese, historyOpen]);
 
   return (
     <main className={`app time-${timeOfDay}`}>
@@ -551,10 +557,15 @@ export function CompanionApp() {
           {visibleMessages.length === 0 ? (
             <p className="empty">和克劳德说句话吧。她会记住你，也会用表情回应你。</p>
           ) : (
-            visibleMessages.map((message, index) => (
+            visibleMessages.map((message, index) => {
+              const keep =
+                collapsedKeepId === null
+                  ? index === visibleMessages.length - 1
+                  : message.id === collapsedKeepId;
+              return (
               <article
                 key={message.id}
-                className={message.role + (index < visibleMessages.length - latestCount ? " older" : "")}
+                className={message.role + (keep ? "" : " older")}
               >
                 <strong>{message.role === "user" ? persona.addressAs : persona.name}</strong>
                 <p>{message.content}</p>
@@ -569,7 +580,8 @@ export function CompanionApp() {
                   </button>
                 ) : null}
               </article>
-            ))
+              );
+            })
           )}
         </div>
         {notice ? <p className="notice">{notice}</p> : null}

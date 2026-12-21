@@ -518,21 +518,18 @@ button:disabled { opacity: 0.6; cursor: wait; }
   .speech-ja { font-size: 11.5px; margin-top: 4px !important; }
   .replay { margin-top: 4px; padding: 2px 8px; font-size: 11px; }
 
-  /* Collapsed: only the latest exchange is shown; older turns are hidden until expanded. */
+  /* Collapsed: only the latest Claude reply is shown, from its first line; older turns and
+     the user's own lines are hidden until "聊天记录" is expanded. */
   .chat-dock:not(.history-open) .messages article.older { display: none; }
-  .chat-dock:not(.history-open) .messages article.assistant {
-    max-height: 19dvh;
-    overflow: auto;
+  .chat-dock:not(.history-open) .messages {
+    padding-top: 2px;
+    scroll-padding-top: 0;
   }
+  .chat-dock:not(.history-open) .messages article.assistant,
   .chat-dock:not(.history-open) .messages article.user {
-    max-height: 3.2em;
-    overflow: hidden;
-  }
-  .chat-dock:not(.history-open) .messages article.user p {
-    display: -webkit-box;
-    -webkit-line-clamp: 1;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    max-height: 20dvh;
+    overflow-y: auto;
+    padding: 8px 10px;
   }
   .chat-dock.history-open .messages { max-height: 22dvh; }
 

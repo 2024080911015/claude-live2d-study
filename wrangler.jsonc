@@ -15,6 +15,24 @@
       "database_id": "3cb1a948-b3b6-4e84-b75c-91aff03fd71f"
     }
   ],
+  "placement": {
+    // Also run the Worker itself near US East (closest colo to api.openai.com's region).
+    "region": "aws:us-east-1"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LLM_RELAY",
+        "class_name": "LlmRelay"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1-llm-relay",
+      "new_sqlite_classes": ["LlmRelay"]
+    }
+  ],
   "vars": {
     "OPENAI_BASE_URL": "https://api.openai.com/v1",
     "OPENAI_MODEL": "gpt-6-luna"

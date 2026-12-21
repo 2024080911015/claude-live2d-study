@@ -127,16 +127,52 @@ function contentToText(content: unknown): string {
 
 export class LlmError extends Error {
   status: number;
-  constructor(message: string, status = 0) {
+  code: string;
+  constructor(message: string, status = 0, code = "") {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
-async function requestOnce(config: LlmConfig, messages: Array<{ role: string; content: string }>, extra: Record<string, unknown>) {
+/**
+ * Transport used for the outbound model request. Defaults to a direct fetch from the edge
+ * Worker; the chat handler swaps in the US Durable Object relay for the official OpenAI API.
+ */
+export type LlmTransport = (
+  url: string,
+  init: RequestInit,
+  maxBytes: number,
+) => Promise<{ response: Response; bytes: Uint8Array }>;
+
+/** Short, non-secret reason for a failed model call, e.g. "403 地区限制", "429", "超时". */
+export function describeLlmError(error: unknown): string {
+  if (error instanceof LlmError) {
+    if (error.code === "relay_unavailable") return "美国中转不可用";
+    if (error.status === 403 && /unsupported_country|region|territory/i.test(error.code)) return "403 地区限制";
+    if (error.status === 401) return "401 密钥无效";
+    if (error.status === 403) return error.code ? `403 ${error.code.slice(0, 40)}` : "403";
+    if (error.status === 404) return "404 模型或地址不存在";
+    if (error.status) return String(error.status);
+    return "无响应";
+  }
+  if (error instanceof Error) {
+    if (error.name === "AbortError" || /abort|timed? ?out|超时/i.test(error.message)) return "超时";
+    if (/重定向/.test(error.message)) return "重定向被拒绝";
+    if (/过大/.test(error.message)) return "返回内容过大";
+  }
+  return "网络错误";
+}
+
+async function requestOnce(
+  config: LlmConfig,
+  messages: Array<{ role: string; content: string }>,
+  extra: Record<string, unknown>,
+  transport: LlmTransport = safeFetch,
+) {
   const base = normalizeChatBase(config.baseUrl);
   const endpoint = `${base}/chat/completions`;
-  const { response, bytes } = await safeFetch(
+  const { response, bytes } = await transport(
     endpoint,
     {
       method: "POST",
@@ -154,7 +190,18 @@ async function requestOnce(config: LlmConfig, messages: Array<{ role: string; co
   );
   const text = new TextDecoder().decode(bytes);
   if (!response.ok) {
-    throw new LlmError(`模型服务返回 ${response.status}`, response.status);
+    let code = "";
+    if (response.headers.get("x-relay-error") === "1") code = "relay_unavailable";
+    else {
+      try {
+        const err = (JSON.parse(text) as { error?: { code?: unknown; type?: unknown } }).error;
+        const c = typeof err?.code === "string" ? err.code : typeof err?.type === "string" ? err.type : "";
+        code = c.replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 60);
+      } catch {
+        code = "";
+      }
+    }
+    throw new LlmError(`模型服务返回 ${response.status}`, response.status, code);
   }
   let payload: {
     choices?: Array<{ message?: { content?: unknown; refusal?: unknown }; finish_reason?: string }>;
@@ -175,6 +222,7 @@ export async function completeChat(input: {
   system: string;
   history: ChatMessage[];
   message: string;
+  transport?: LlmTransport;
 }): Promise<ParsedReply> {
   const messages = [
     { role: "system", content: input.system },
@@ -184,22 +232,23 @@ export async function completeChat(input: {
   // Newer reasoning models (e.g. gpt-6-luna) reject any temperature other than the default (1),
   // so temperature is intentionally omitted and the model default is used.
   // Ask for a JSON object; if a custom endpoint rejects response_format, retry without it.
+  const transport = input.transport ?? safeFetch;
   let result: { content: string; finish: string };
   try {
-    result = await requestOnce(input.config, messages, { response_format: { type: "json_object" } });
+    result = await requestOnce(input.config, messages, { response_format: { type: "json_object" } }, transport);
   } catch (error) {
     if (error instanceof LlmError && (error.status === 400 || error.status === 404 || error.status === 422)) {
-      result = await requestOnce(input.config, messages, {});
+      result = await requestOnce(input.config, messages, {}, transport);
     } else if (!(error instanceof LlmError) || error.status === 429 || error.status >= 500) {
       // One retry for transient network errors / rate limits / upstream 5xx.
-      result = await requestOnce(input.config, messages, {});
+      result = await requestOnce(input.config, messages, {}, transport);
     } else {
       throw error;
     }
   }
   if (!result.content.trim() && result.finish === "length") {
     // Reasoning models occasionally spend the whole budget thinking; give it one more try.
-    result = await requestOnce(input.config, messages, {});
+    result = await requestOnce(input.config, messages, {}, transport);
   }
   const parsed = parseModelJson(result.content);
   if (parsed) return parsed;
