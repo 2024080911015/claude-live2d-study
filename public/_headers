@@ -1,0 +1,14 @@
+# Hashed Vite bundles never change under the same name: cache for a year.
+/assets/index-*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Character / background art. Filenames are stable, so cache a day and allow
+# stale-while-revalidate so repeat visits paint instantly while checking for updates.
+/assets/*.webp
+  Cache-Control: public, max-age=86400, stale-while-revalidate=2592000
+
+/assets/rig_metadata.json
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/favicon.ico
+  Cache-Control: public, max-age=604800

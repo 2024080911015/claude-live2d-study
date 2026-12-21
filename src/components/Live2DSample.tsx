@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 type Live2DModelLike = {
   width: number;
@@ -45,7 +45,7 @@ function loadScript(src: string) {
   });
 }
 
-export function Live2DSample({ mouth }: { mouth: number }) {
+export function Live2DSample({ mouthRef }: { mouthRef: RefObject<number> }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const modelRef = useRef<Live2DModelLike | null>(null);
   const [status, setStatus] = useState("正在载入免费 Live2D 示例…");
@@ -104,8 +104,14 @@ export function Live2DSample({ mouth }: { mouth: number }) {
   }, []);
 
   useEffect(() => {
-    modelRef.current?.internalModel?.coreModel?.setParameterValueById?.("ParamMouthOpenY", mouth);
-  }, [mouth]);
+    let raf = 0;
+    const tick = () => {
+      modelRef.current?.internalModel?.coreModel?.setParameterValueById?.("ParamMouthOpenY", mouthRef.current ?? 0);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [mouthRef]);
 
   return (
     <div className="live2d-layer">

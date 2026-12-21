@@ -74,9 +74,13 @@ button, input, textarea {
 
 .boot.error { color: #ffd0c8; }
 
+/* No backdrop-filter here: blurring the live animated canvas underneath every frame
+   forces expensive GPU readbacks (especially Windows Chrome). Translucent layered
+   gradients give the same warm glass look without per-frame blur. */
 .topbar, .chat-dock, .drawer {
-  backdrop-filter: blur(16px);
-  background: var(--panel);
+  background:
+    linear-gradient(180deg, rgba(255, 226, 186, 0.07), rgba(255, 226, 186, 0) 60%),
+    rgba(40, 23, 17, 0.9);
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
 }
@@ -230,7 +234,20 @@ button:disabled { opacity: 0.6; cursor: wait; }
   transform: translateX(104%);
   transition: transform 0.28s ease;
   border-radius: 0;
-  background: var(--panel-strong);
+  background:
+    linear-gradient(180deg, rgba(255, 226, 186, 0.06), rgba(255, 226, 186, 0) 50%),
+    rgba(30, 17, 13, 0.97);
+}
+
+/* Closed drawer still sits in the compositor; skip painting it until opened. */
+.drawer {
+  visibility: hidden;
+  transition: transform 0.28s ease, visibility 0s linear 0.28s;
+}
+
+.drawer.open {
+  visibility: visible;
+  transition: transform 0.28s ease, visibility 0s;
 }
 
 .drawer.open { transform: translateX(0); }

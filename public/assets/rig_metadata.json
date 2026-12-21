@@ -1,5 +1,5 @@
 {
-  "image": "claude_neutral.png",
+  "image": "claude_neutral.webp",
   "width": 768,
   "height": 1024,
   "coordinateSystem": "normalized 0..1, origin top-left, x right, y down; leftEye/rightEye are named from the viewer's perspective (leftEye = eye on the image's left)",
@@ -44,17 +44,17 @@
     ]
   },
   "expressions": {
-    "neutral": "claude_neutral.png",
-    "blink": "claude_blink.png",
-    "talk": "claude_talk.png",
-    "happy": "claude_happy.png",
-    "shy": "claude_shy.png",
-    "pout": "claude_pout.png"
+    "neutral": "claude_neutral.webp",
+    "blink": "claude_blink.webp",
+    "talk": "claude_talk.webp",
+    "happy": "claude_happy.webp",
+    "shy": "claude_shy.webp",
+    "pout": "claude_pout.webp"
   },
   "backgrounds": {
-    "day": "bg_day.jpg",
-    "dusk": "bg_dusk.jpg",
-    "night": "bg_night.jpg"
+    "day": "bg_day.webp",
+    "dusk": "bg_dusk.webp",
+    "night": "bg_night.webp"
   },
   "alignment": {
     "method": "OpenCV findTransformECC (euclidean) of each variant to neutral, measured on body region excluding face; variants shifted ~1-2.5 px vertically before correction",

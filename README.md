@@ -12,7 +12,7 @@
 - **自然待机与互动**：正弦呼吸、身体轻晃、发丝延迟摆动；随机眨眼（2.5–5.5 秒，偶发双眨眼）；指针/触摸驱动弹簧阻尼转头与视线跟随。
 - **正宗日语女声与真实波形嘴型**：
   - 服务端 Worker 原生实现微软 Edge TTS（`Sec-MS-GEC v2` + Workers Outbound WebSocket），默认 `ja-JP-NanamiNeural`（七海），设置内可切换 `ja-JP-MayuNeural`（真夕）与 `ja-JP-AoiNeural`（葵，免费接口不可用时自动回退七海）。
-  - 前端使用 Web Audio API（`AudioContext` + `AnalyserNode`）按真实音频振幅驱动 `claude_talk.png` 嘴部叠加；`/api/tts` 不可用时平滑回退至浏览器 `ja-JP` 女声。
+  - 前端使用 Web Audio API（`AudioContext` + `AnalyserNode`）按真实音频振幅驱动 `claude_talk.webp` 嘴部叠加；`/api/tts` 不可用时平滑回退至浏览器 `ja-JP` 女声。
   - 支持在设置中接入自定义外部 TTS 接口（Irodori TTS、VOICEVOX 或 OpenAI 兼容 `/v1/audio/speech`）。
 - **动作微调面板**：可折叠玻璃面板支持调节缩放、位置、视线灵敏度、张嘴幅度、转头范围、眨眼速度、呼吸晃动，以及五种情绪即时试演，配置保存于 `localStorage`。
 - **情绪反馈与昼夜书房**：
@@ -122,8 +122,8 @@ npx wrangler secret put OPENAI_MODEL      # 可选，例如 gpt-4o-mini
 
 所有立绘与背景均位于 `public/assets/`：
 
-- 角色差分（透明底 PNG，建议保持同分辨率与像素对齐）：`claude_neutral.png`、`claude_blink.png`、`claude_talk.png`、`claude_happy.png`、`claude_shy.png`、`claude_pout.png`
-- 书房背景：`bg_day.jpg`、`bg_dusk.jpg`、`bg_night.jpg`
+- 角色差分（透明底 WebP，由原始 PNG 以 q95 高质量转换，建议保持同分辨率与像素对齐）：`claude_neutral.png`、`claude_blink.png`、`claude_talk.webp`、`claude_happy.png`、`claude_shy.png`、`claude_pout.png`
+- 书房背景：`bg_day.webp`、`bg_dusk.webp`、`bg_night.webp`
 - 眼部/嘴部混合区域与呼吸锚点：`rig_metadata.json`
 
 替换后重新执行 `npm run deploy` 即可生效。

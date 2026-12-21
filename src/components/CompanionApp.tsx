@@ -46,6 +46,12 @@ export function CompanionApp() {
   const speakRef = useRef<{ stop: () => void } | null>(null);
   const mouthRef = useRef(0);
   const messagesRef = useRef<HTMLDivElement>(null);
+  const blushRef = useRef<HTMLDivElement>(null);
+  const thoughtRef = useRef<HTMLDivElement>(null);
+  const puffRef = useRef<HTMLDivElement>(null);
+  // Mouth opening for the optional Live2D sample; kept in a ref so 60fps lip-sync never re-renders React.
+  const live2dMouthRef = useRef(0);
+  const live2dRef = useRef(false);
 
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -68,8 +74,11 @@ export function CompanionApp() {
   const [live2d, setLive2d] = useState(false);
   const [llmConfigured, setLlmConfigured] = useState(false);
   const [notice, setNotice] = useState("");
-  const [head, setHead] = useState({ x: 0, y: 0 });
-  const [mouthView, setMouthView] = useState(0);
+
+  useEffect(() => {
+    live2dRef.current = live2d;
+    if (!live2d) live2dMouthRef.current = 0;
+  }, [live2d]);
 
   const brainLabel = api.apiKey || llmConfigured ? "已连接模型" : "书房本地对话";
 
@@ -132,11 +141,22 @@ export function CompanionApp() {
     window.addEventListener("pointermove", onPointer);
     window.addEventListener("pointerdown", onPointer);
 
+    // Follow the head anchor by writing DOM styles directly (no React state), so the
+    // blush / thought / puff overlays track the character without re-rendering the app every frame.
     let raf = 0;
+    const place = (el: HTMLDivElement | null, dx: number, dy: number, x: number, y: number) => {
+      if (!el) return;
+      el.style.left = `${x + dx}px`;
+      el.style.top = `${y + dy}px`;
+    };
     const follow = () => {
-      stage.setMouth(mouthRef.current);
-      setHead({ ...stage.headAnchor });
       raf = requestAnimationFrame(follow);
+      if (document.hidden) return;
+      stage.setMouth(mouthRef.current);
+      const { x, y } = stage.headAnchor;
+      place(blushRef.current, 0, 0, x, y);
+      place(thoughtRef.current, 36, -78, x, y);
+      place(puffRef.current, 48, -18, x, y);
     };
     raf = requestAnimationFrame(follow);
 
@@ -199,7 +219,7 @@ export function CompanionApp() {
         voice,
         (value) => {
           mouthRef.current = value;
-          setMouthView(value);
+          if (live2dRef.current) live2dMouthRef.current = value;
         },
         (message) => setNotice(message),
       );
@@ -346,21 +366,27 @@ export function CompanionApp() {
     <main className={`app time-${timeOfDay}`}>
       <canvas ref={stageCanvas} className={`stage-canvas ${live2d ? "is-hidden" : ""}`} />
       <canvas ref={particleCanvas} className="particle-canvas" />
-      {live2d ? <Live2DSample mouth={mouthView} /> : null}
+      {live2d ? <Live2DSample mouthRef={live2dMouthRef} /> : null}
 
       {!ready && !loadError ? <div className="boot">正在点亮书房…</div> : null}
       {loadError ? <div className="boot error">{loadError}</div> : null}
 
-      {emotion === "shy" ? <div className="blush" style={{ left: head.x, top: head.y }} /> : null}
+      {emotion === "shy" ? (
+        <div ref={blushRef} className="blush" style={{ left: stageRef.current?.headAnchor.x ?? 0, top: stageRef.current?.headAnchor.y ?? 0 }} />
+      ) : null}
       {emotion === "thinking" ? (
-        <div className="thought" style={{ left: head.x + 36, top: head.y - 78 }}>
+        <div
+          ref={thoughtRef}
+          className="thought"
+          style={{ left: (stageRef.current?.headAnchor.x ?? 0) + 36, top: (stageRef.current?.headAnchor.y ?? 0) - 78 }}
+        >
           <span />
           <span />
           <b>……</b>
         </div>
       ) : null}
       {emotion === "pout" ? (
-        <div className="puff" style={{ left: head.x + 48, top: head.y - 18 }}>
+        <div ref={puffRef} className="puff" style={{ left: (stageRef.current?.headAnchor.x ?? 0) + 48, top: (stageRef.current?.headAnchor.y ?? 0) - 18 }}>
           哼
         </div>
       ) : null}

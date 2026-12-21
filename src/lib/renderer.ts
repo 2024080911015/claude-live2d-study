@@ -65,7 +65,9 @@ function compile(gl: WebGLRenderingContext, type: number, source: string) {
   return shader;
 }
 
-function loadImage(src: string) {
+type DecodedImage = ImageBitmap | HTMLImageElement;
+
+function loadHtmlImage(src: string) {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.decoding = "async";
@@ -75,7 +77,36 @@ function loadImage(src: string) {
   });
 }
 
-function makeTexture(gl: WebGLRenderingContext, image: HTMLImageElement) {
+/** Decode off the main thread with createImageBitmap; fall back to <img> when unavailable. */
+async function loadImage(src: string): Promise<DecodedImage> {
+  if (typeof createImageBitmap === "function" && typeof fetch === "function") {
+    try {
+      const response = await fetch(src);
+      if (!response.ok) throw new Error(`无法加载 ${src}`);
+      const blob = await response.blob();
+      // Keep straight (non-premultiplied) alpha and original colours so blending matches <img> uploads.
+      return await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+    } catch {
+      // fall through to HTMLImageElement
+    }
+  }
+  const image = await loadHtmlImage(src);
+  if (typeof image.decode === "function") {
+    try {
+      await image.decode();
+    } catch {
+      // decode() can reject for already-loaded images in some browsers; onload already fired.
+    }
+  }
+  return image;
+}
+
+/** Cap backing-store resolution: 150%/200% Windows scaling would otherwise shade 2.25x-4x pixels. */
+export function renderPixelRatio() {
+  return Math.min(window.devicePixelRatio || 1, 1.5);
+}
+
+function makeTexture(gl: WebGLRenderingContext, image: DecodedImage) {
   const texture = gl.createTexture();
   if (!texture) throw new Error("texture");
   gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -121,10 +152,43 @@ export class ClaudeStage {
   private last = 0;
   private running = false;
   private hair = 0;
+  private paused = false;
+  private uniforms: Record<string, WebGLUniformLocation | null> = {};
+  private attribs = { pos: -1, uv: -1 };
+  private readonly cols = 18;
+  private readonly rows = 26;
+  private mesh = new Float32Array(18 * 26 * 6 * 4);
+  private packedMesh = new Float32Array(18 * 26 * 6 * 4);
+  private packedQuad = new Float32Array(24);
+  private readonly quad = new Float32Array([0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1]);
+  private onVisibility = () => {
+    if (document.hidden) {
+      this.paused = true;
+      cancelAnimationFrame(this.raf);
+    } else if (this.paused) {
+      this.paused = false;
+      this.last = performance.now();
+      if (this.running) this.raf = requestAnimationFrame(this.loop);
+    }
+  };
+  private loop = (now: number) => {
+    if (!this.running || this.paused) return;
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    this.frame(dt, now / 1000);
+    this.raf = requestAnimationFrame(this.loop);
+  };
   headAnchor = { x: 0, y: 0 };
 
   constructor(canvas: HTMLCanvasElement, tuning: Tuning) {
-    const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: false, antialias: true });
+    const gl = canvas.getContext("webgl", {
+      alpha: true,
+      premultipliedAlpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: "high-performance",
+    });
     if (!gl) throw new Error("当前浏览器无法启用 WebGL");
     this.canvas = canvas;
     this.gl = gl;
@@ -141,6 +205,22 @@ export class ClaudeStage {
     const buffer = gl.createBuffer();
     if (!buffer) throw new Error("buffer");
     this.buffer = buffer;
+    for (const name of [
+      "uBase",
+      "uPrev",
+      "uBlink",
+      "uTalk",
+      "uFade",
+      "uBlinkAmt",
+      "uMouth",
+      "uLeftEye",
+      "uRightEye",
+      "uMouthPos",
+      "uIsChar",
+    ]) {
+      this.uniforms[name] = gl.getUniformLocation(program, name);
+    }
+    this.attribs = { pos: gl.getAttribLocation(program, "aPos"), uv: gl.getAttribLocation(program, "aUv") };
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
@@ -190,19 +270,16 @@ export class ClaudeStage {
     if (this.running) return;
     this.running = true;
     this.last = performance.now();
-    const loop = (now: number) => {
-      if (!this.running) return;
-      const dt = Math.min(0.05, (now - this.last) / 1000);
-      this.last = now;
-      this.frame(dt, now / 1000);
-      this.raf = requestAnimationFrame(loop);
-    };
-    this.raf = requestAnimationFrame(loop);
+    document.addEventListener("visibilitychange", this.onVisibility);
+    this.paused = document.hidden;
+    if (!this.paused) this.raf = requestAnimationFrame(this.loop);
   }
 
   stop() {
     this.running = false;
+    this.paused = false;
     cancelAnimationFrame(this.raf);
+    document.removeEventListener("visibilitychange", this.onVisibility);
   }
 
   private baseKey(emotion: Emotion) {
@@ -212,7 +289,7 @@ export class ClaudeStage {
 
   private frame(dt: number, time: number) {
     const canvas = this.canvas;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = renderPixelRatio();
     const width = Math.max(1, Math.floor(canvas.clientWidth * dpr));
     const height = Math.max(1, Math.floor(canvas.clientHeight * dpr));
     if (canvas.width !== width || canvas.height !== height) {
@@ -299,7 +376,7 @@ export class ClaudeStage {
     const breathAmp = this.tuning.breath;
     const breath = Math.sin(time * 1.7) * 0.5 + 0.5;
     const sway = Math.sin(time * 0.7) * breathAmp;
-    const mobile = width / (window.devicePixelRatio || 1) < 720;
+    const mobile = this.canvas.clientWidth < 720;
     const topSafe = height * (mobile ? 0.2 : 0.14);
     const charH = Math.min(height - topSafe - height * 0.02, height * (mobile ? 0.78 : 0.92) * this.tuning.scale);
     const charW = charH * (this.rig.width / this.rig.height);
@@ -309,9 +386,10 @@ export class ClaudeStage {
       height - charH * 0.98 + this.tuning.offsetY * height * 0.2 - breath * breathAmp * height * 0.008,
     );
 
-    const cols = 18;
-    const rows = 26;
-    const verts: number[] = [];
+    const cols = this.cols;
+    const rows = this.rows;
+    const verts = this.mesh;
+    let vi = 0;
     const head = this.tuning.head;
     const yaw = this.yaw.value * head;
     const pitch = this.pitch.value * head;
@@ -336,8 +414,10 @@ export class ClaudeStage {
       const hairW = Math.max(0, Math.abs(u - 0.5) - 0.16) * Math.max(0, 0.78 - v);
       px += this.hair * 0.02 * hairW * 4;
       py += bodyW * 0;
-      return { px, py };
+      deformOut[0] = px;
+      deformOut[1] = py;
     };
+    const deformOut = new Float64Array(2);
 
     for (let row = 0; row < rows; row += 1) {
       for (let col = 0; col < cols; col += 1) {
@@ -345,27 +425,42 @@ export class ClaudeStage {
         const v0 = row / rows;
         const u1 = (col + 1) / cols;
         const v1 = (row + 1) / rows;
-        const p00 = deform(u0, v0);
-        const p10 = deform(u1, v0);
-        const p01 = deform(u0, v1);
-        const p11 = deform(u1, v1);
-        const push = (p: { px: number; py: number }, u: number, v: number) => {
-          verts.push(p.px, p.py, u, v);
-        };
-        push(p00, u0, v0);
-        push(p10, u1, v0);
-        push(p01, u0, v1);
-        push(p10, u1, v0);
-        push(p11, u1, v1);
-        push(p01, u0, v1);
+        deform(u0, v0);
+        verts[vi++] = deformOut[0];
+        verts[vi++] = deformOut[1];
+        verts[vi++] = u0;
+        verts[vi++] = v0;
+        deform(u1, v0);
+        verts[vi++] = deformOut[0];
+        verts[vi++] = deformOut[1];
+        verts[vi++] = u1;
+        verts[vi++] = v0;
+        deform(u0, v1);
+        verts[vi++] = deformOut[0];
+        verts[vi++] = deformOut[1];
+        verts[vi++] = u0;
+        verts[vi++] = v1;
+        deform(u1, v0);
+        verts[vi++] = deformOut[0];
+        verts[vi++] = deformOut[1];
+        verts[vi++] = u1;
+        verts[vi++] = v0;
+        deform(u1, v1);
+        verts[vi++] = deformOut[0];
+        verts[vi++] = deformOut[1];
+        verts[vi++] = u1;
+        verts[vi++] = v1;
+        deform(u0, v1);
+        verts[vi++] = deformOut[0];
+        verts[vi++] = deformOut[1];
+        verts[vi++] = u0;
+        verts[vi++] = v1;
       }
     }
 
-    const face = deform(this.rig.faceCenter.x, this.rig.faceCenter.y);
-    this.headAnchor = {
-      x: ((x + face.px * charW) / width) * this.canvas.clientWidth,
-      y: ((y + face.py * charH) / height) * this.canvas.clientHeight,
-    };
+    deform(this.rig.faceCenter.x, this.rig.faceCenter.y);
+    this.headAnchor.x = ((x + deformOut[0] * charW) / width) * this.canvas.clientWidth;
+    this.headAnchor.y = ((y + deformOut[1] * charH) / height) * this.canvas.clientHeight;
 
     this.drawQuad({
       width,
@@ -378,7 +473,7 @@ export class ClaudeStage {
       prev: this.textures[this.baseKey(this.prevEmotion)],
       fade: this.emotionFade,
       isChar: true,
-      mesh: new Float32Array(verts),
+      mesh: verts,
     });
   }
 
@@ -396,28 +491,23 @@ export class ClaudeStage {
     mesh: Float32Array | null;
   }) {
     const gl = this.gl;
+    const u = this.uniforms;
     gl.useProgram(this.program);
-    const toClip = (data: Float32Array) => {
-      const out = new Float32Array(data.length);
-      for (let i = 0; i < data.length; i += 4) {
-        const px = opts.x + data[i] * opts.w;
-        const py = opts.y + data[i + 1] * opts.h;
-        out[i] = (px / opts.width) * 2 - 1;
-        out[i + 1] = 1 - (py / opts.height) * 2;
-        out[i + 2] = data[i + 2];
-        out[i + 3] = data[i + 3];
-      }
-      return out;
-    };
-    const source =
-      opts.mesh ??
-      new Float32Array([0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1]);
-    const packed = toClip(source);
+    const source = opts.mesh ?? this.quad;
+    const out = opts.mesh ? this.packedMesh : this.packedQuad;
+    for (let i = 0; i < source.length; i += 4) {
+      const px = opts.x + source[i] * opts.w;
+      const py = opts.y + source[i + 1] * opts.h;
+      out[i] = (px / opts.width) * 2 - 1;
+      out[i + 1] = 1 - (py / opts.height) * 2;
+      out[i + 2] = source[i + 2];
+      out[i + 3] = source[i + 3];
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, packed, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, out, gl.DYNAMIC_DRAW);
     const stride = 16;
-    const aPos = gl.getAttribLocation(this.program, "aPos");
-    const aUv = gl.getAttribLocation(this.program, "aUv");
+    const aPos = this.attribs.pos;
+    const aUv = this.attribs.uv;
     gl.enableVertexAttribArray(aPos);
     gl.enableVertexAttribArray(aUv);
     gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, stride, 0);
@@ -426,19 +516,19 @@ export class ClaudeStage {
     const bind = (name: string, texture: WebGLTexture, unit: number) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.uniform1i(gl.getUniformLocation(this.program, name), unit);
+      gl.uniform1i(u[name], unit);
     };
     bind("uBase", opts.base, 0);
     bind("uPrev", opts.prev, 1);
     bind("uBlink", this.textures.blink, 2);
     bind("uTalk", this.textures.talk, 3);
-    gl.uniform1f(gl.getUniformLocation(this.program, "uFade"), opts.fade);
-    gl.uniform1f(gl.getUniformLocation(this.program, "uBlinkAmt"), opts.isChar ? this.blinkAmt : 0);
-    gl.uniform1f(gl.getUniformLocation(this.program, "uMouth"), opts.isChar ? this.mouth : 0);
-    gl.uniform2f(gl.getUniformLocation(this.program, "uLeftEye"), this.rig.leftEye.x, this.rig.leftEye.y);
-    gl.uniform2f(gl.getUniformLocation(this.program, "uRightEye"), this.rig.rightEye.x, this.rig.rightEye.y);
-    gl.uniform2f(gl.getUniformLocation(this.program, "uMouthPos"), this.rig.mouth.x, this.rig.mouth.y);
-    gl.uniform1f(gl.getUniformLocation(this.program, "uIsChar"), opts.isChar ? 1 : 0);
-    gl.drawArrays(gl.TRIANGLES, 0, packed.length / 4);
+    gl.uniform1f(u.uFade, opts.fade);
+    gl.uniform1f(u.uBlinkAmt, opts.isChar ? this.blinkAmt : 0);
+    gl.uniform1f(u.uMouth, opts.isChar ? this.mouth : 0);
+    gl.uniform2f(u.uLeftEye, this.rig.leftEye.x, this.rig.leftEye.y);
+    gl.uniform2f(u.uRightEye, this.rig.rightEye.x, this.rig.rightEye.y);
+    gl.uniform2f(u.uMouthPos, this.rig.mouth.x, this.rig.mouth.y);
+    gl.uniform1f(u.uIsChar, opts.isChar ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, source.length / 4);
   }
 }
