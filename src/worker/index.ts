@@ -52,28 +52,67 @@ function isOfficialOpenAi(baseUrl: string): boolean {
  * missing, DO error), fall back to a direct fetch so non-HK visitors still get served.
  * Custom third-party endpoints keep the direct path.
  */
-function relayTransport(env: Env, config: LlmConfig): LlmTransport {
+type CfInfo = { colo?: string; country?: string };
+
+function cfInfo(request: Request): { edge: string; country: string } {
+  const cf = (request as Request & { cf?: CfInfo }).cf;
+  return { edge: cf?.colo ?? "", country: cf?.country ?? "" };
+}
+
+/**
+ * Route calls to api.openai.com through the US relay Durable Object.
+ * Primary path: the DO alarm handler performs the OpenAI fetch outside the eyeball request,
+ * so Cloudflare cannot carry the visitor's country (HK/CN) to api.openai.com.
+ * Secondary path: direct fetch inside the DO request handler.
+ * Last resort: direct fetch from the edge Worker.
+ */
+function relayTransport(env: Env, config: LlmConfig, request: Request): LlmTransport {
   const stub = usRelayStub(env);
   if (!stub || !isOfficialOpenAi(config.baseUrl)) return safeFetch;
+  const { edge, country } = cfInfo(request);
+  const call = async (path: string, url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers as HeadersInit | undefined);
+    headers.set("x-relay-target", url);
+    headers.set("x-relay-edge", edge);
+    headers.set("x-relay-country", country);
+    return stub.fetch(`${RELAY_ORIGIN}${path}`, {
+      method: "POST",
+      headers,
+      body: typeof init.body === "string" ? init.body : undefined,
+    });
+  };
+  const relayFailed = (r: Response) =>
+    r.headers.get("x-relay-error") === "1" || (r.status === 404 && !r.headers.get("x-relay-colo"));
   return async (url, init, maxBytes) => {
+    let response: Response | null = null;
     try {
-      const headers = new Headers(init.headers as HeadersInit | undefined);
-      headers.set("x-relay-target", url);
-      const response = await stub.fetch(`${RELAY_ORIGIN}/forward`, {
-        method: "POST",
-        headers,
-        body: typeof init.body === "string" ? init.body : undefined,
-      });
-      if (response.headers.get("x-relay-error") === "1" || (response.status === 404 && !response.headers.get("x-relay-colo"))) {
-        return safeFetch(url, init, maxBytes);
+      const r = await call("/job", url, init);
+      if (!relayFailed(r)) response = r;
+    } catch {
+      response = null;
+    }
+    if (!response) {
+      try {
+        const r = await call("/forward", url, init);
+        if (!relayFailed(r)) response = r;
+      } catch {
+        response = null;
       }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength > maxBytes) throw new Error("外部服务返回内容过大");
-      return { response, bytes };
-    } catch (error) {
-      if (error instanceof Error && /过大/.test(error.message)) throw error;
+    }
+    if (!response) {
+      try {
+        await stub.fetch(`${RELAY_ORIGIN}/record`, {
+          method: "POST",
+          body: JSON.stringify({ via: "direct-fallback", edge, country }),
+        });
+      } catch {
+        // ignore
+      }
       return safeFetch(url, init, maxBytes);
     }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > maxBytes) throw new Error("外部服务返回内容过大");
+    return { response, bytes };
   };
 }
 
@@ -118,6 +157,15 @@ function audioResponse(bytes: Uint8Array, type: string, cookie?: string, extraHe
 
 async function handleApi(request: Request, env: Env, pathname: string): Promise<Response> {
   const method = request.method.toUpperCase();
+
+  if (pathname === "/api/diag" && method === "GET") {
+    const stub = usRelayStub(env);
+    if (!stub) return json({ relay: false });
+    const res = await stub.fetch(`${RELAY_ORIGIN}/diag`);
+    return new Response(await res.text(), {
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
 
   if (pathname === "/api/status" && method === "GET") {
     const cf = (request as Request & { cf?: { colo?: string; country?: string } }).cf;
@@ -272,7 +320,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
           system: buildSystemPrompt(persona, memories),
           history,
           message,
-          transport: relayTransport(env, config),
+          transport: relayTransport(env, config, request),
         });
         reply = result.reply;
         speechJa = result.speechJa;
@@ -292,7 +340,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
               system: buildSystemPrompt(persona, memories),
               history,
               message,
-              transport: relayTransport(env, envConfig),
+              transport: relayTransport(env, envConfig, request),
             });
             reply = result.reply;
             speechJa = result.speechJa;
