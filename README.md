@@ -41,7 +41,7 @@ VITE_LIVE2D_MODEL=./live2d/claude/claude.model3.json
 - **正宗日语女声与真实波形嘴型**：服务端 Worker 原生实现微软 Edge TTS，默认 `ja-JP-NanamiNeural`。`/api/tts` 不可用时平滑回退至浏览器 `ja-JP` 女声。
 - **统一云端对话**：前端只请求自有 Cloudflare 后端；后端只使用服务器上的 OpenAI 密钥。
 - **B 站 Toy 身份与记忆隔离**：通过 Toy SDK 获取身份令牌，服务端校验后按 `playerId` 隔离记忆、对话和本地缓存。
-- **内容安全**：Toy 内先走 `checkInputSafety`；后端对用户输入和模型回复都做审核。
+- **内容安全**：前端先做敏感词预过滤，Toy 内再走 `checkInputSafety`；后端在调用大模型前拦截违规输入，并对模型回复再审一次。可用 `EXTRA_BLOCKED_KEYWORDS` 追加词条。
 - **额度与花费保护**：按玩家/全局的每日次数、并发上限和总花费上限进行持久化控制。
 - **本地对话兜底**：云端任何失败都会自动切换本地陪伴模式，并给出轻量提示。
 
@@ -155,6 +155,7 @@ npm run deploy
 | `MAX_CONCURRENT_GLOBAL` | var | 全局并发，默认 20 |
 | `MAX_TOTAL_SPEND_USD` | var | 总花费上限，默认 10 |
 | `INPUT_COST_PER_1M_USD` / `OUTPUT_COST_PER_1M_USD` | var | 按 token 估算花费 |
+| `EXTRA_BLOCKED_KEYWORDS` | var | 可选。逗号或换行分隔的追加敏感词，写入 Cloudflare 后无需改代码即可生效 |
 | `DB` | D1 | 人设、记忆、对话，按服务端 `playerId` 隔离 |
 | `QUOTA` | Durable Object | 额度、并发租约、花费累计 |
 | `QUOTA_KV` | KV | 无 Durable Object 时的持久化后备 |
@@ -191,6 +192,7 @@ npm run build:toy
 - 不提供玩家自定义 API Key、接口地址或第三方登录
 - 不提供自建昵称/头像；Toy 内称呼使用 SDK 返回的 B 站昵称
 - 玩家在 Toy 内发送文本前会调用 `toy.checkInputSafety`
+- 前端、本地对话和后端共用敏感词合规过滤；政治、领导人、色情暴恐等话题会以角色口吻拒绝，且不会把这类请求发给大模型
 
 前端请求会设置 `mode: "cors"`，并附带身份令牌。同一套前端部署在 `https://claude.ourforever.org` 时默认走同域 `/api`。
 

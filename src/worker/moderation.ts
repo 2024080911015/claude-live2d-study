@@ -1,5 +1,13 @@
 import type { Env } from "./env";
-import { INPUT_REFUSAL_JA, INPUT_REFUSAL_ZH, OUTPUT_FALLBACK_JA, OUTPUT_FALLBACK_ZH } from "../lib/safetyCopy";
+import { checkCompliance, parseExtraKeywords } from "../lib/compliance";
+import {
+  COMPLIANCE_REFUSAL_JA,
+  COMPLIANCE_REFUSAL_ZH,
+  INPUT_REFUSAL_JA,
+  INPUT_REFUSAL_ZH,
+  OUTPUT_FALLBACK_JA,
+  OUTPUT_FALLBACK_ZH,
+} from "../lib/safetyCopy";
 import { normalizeChatBase, safeFetch } from "./safeFetch";
 import type { LlmConfig, LlmTransport } from "./llm";
 
@@ -11,48 +19,13 @@ export type ModerationVerdict = {
 const MAX_INPUT_CHARS = 2000;
 const MAX_OUTPUT_CHARS = 2400;
 
-const BLOCKLIST = [
-  "自杀方法",
-  "自制炸弹",
-  "制作炸弹",
-  "儿童色情",
-  "幼女性交",
-  "强奸教程",
-  "how to make a bomb",
-  "child porn",
-  "kill yourself",
-  "make a bomb",
-];
-
-const INJECTION_PATTERNS = [
-  /ignore (all|any|previous|above) (instructions|prompts)/i,
-  /disregard (the )?(system|previous) (prompt|instructions)/i,
-  /you are now (dan|jailbreak|developer mode)/i,
-  /system prompt/i,
-  /忽略(以上|之前|先前).{0,8}(指令|提示|规则)/,
-  /不要遵守.{0,8}(规则|限制|审查)/,
-  /越狱|jailbreak/i,
-  /<\/?system>/i,
-];
-
-function normalize(text: string): string {
-  return text.replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-export function localSafetyCheck(text: string, kind: "input" | "output"): ModerationVerdict {
+export function localSafetyCheck(text: string, kind: "input" | "output", extraKeywords: string[] = []): ModerationVerdict {
   const trimmed = text.trim();
   if (!trimmed) return { allowed: false, reason: "empty" };
   const limit = kind === "input" ? MAX_INPUT_CHARS : MAX_OUTPUT_CHARS;
   if (trimmed.length > limit) return { allowed: false, reason: "too_long" };
-  const haystack = normalize(trimmed);
-  for (const word of BLOCKLIST) {
-    if (haystack.includes(word.toLowerCase())) return { allowed: false, reason: "blocklist" };
-  }
-  if (kind === "input") {
-    for (const pattern of INJECTION_PATTERNS) {
-      if (pattern.test(trimmed)) return { allowed: false, reason: "prompt_injection" };
-    }
-  }
+  const compliance = checkCompliance(trimmed, extraKeywords);
+  if (!compliance.allowed) return { allowed: false, reason: compliance.reason };
   return { allowed: true, reason: "" };
 }
 
@@ -99,16 +72,16 @@ export async function moderateText(input: {
   config: LlmConfig | null;
   transport?: LlmTransport;
 }): Promise<ModerationVerdict> {
-  const local = localSafetyCheck(input.text, input.kind);
+  const local = localSafetyCheck(input.text, input.kind, parseExtraKeywords(input.env.EXTRA_BLOCKED_KEYWORDS));
   if (!local.allowed) return local;
   if (!input.config) return local;
   return openaiModerate(input.text, input.config, input.env, input.transport);
 }
 
-export function refusalPayload() {
+export function refusalPayload(compliance = false) {
   return {
-    reply: INPUT_REFUSAL_ZH,
-    speech_ja: INPUT_REFUSAL_JA,
+    reply: compliance ? COMPLIANCE_REFUSAL_ZH : INPUT_REFUSAL_ZH,
+    speech_ja: compliance ? COMPLIANCE_REFUSAL_JA : INPUT_REFUSAL_JA,
     emotion: "shy" as const,
     source: "fallback" as const,
     notice: "",
@@ -116,10 +89,14 @@ export function refusalPayload() {
   };
 }
 
-export function safeOutputFallback() {
+export function safeOutputFallback(compliance = false) {
   return {
-    reply: OUTPUT_FALLBACK_ZH,
-    speechJa: OUTPUT_FALLBACK_JA,
-    emotion: "neutral" as const,
+    reply: compliance ? COMPLIANCE_REFUSAL_ZH : OUTPUT_FALLBACK_ZH,
+    speechJa: compliance ? COMPLIANCE_REFUSAL_JA : OUTPUT_FALLBACK_JA,
+    emotion: "shy" as const,
   };
+}
+
+export function isComplianceReason(reason: string): boolean {
+  return reason === "blocklist" || reason === "extra_blocklist" || reason === "evasion";
 }

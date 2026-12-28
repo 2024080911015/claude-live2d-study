@@ -1,4 +1,9 @@
 /** In-character refusals shared by the Worker and the local fallback path. */
+export const COMPLIANCE_REFUSAL_ZH =
+  "哼，这种话题本小姐的书房不接待。不适合在这里谈的内容，请到别处去说。我们还是说些温柔、安心的话吧。才不是怕你。";
+export const COMPLIANCE_REFUSAL_JA =
+  "その話題は、この書斎ではお受けできません。危ういお話は、ここではしまっておきましょう。やさしく安心できるお話にしませんか。べ、別に怖がっているわけじゃありません。";
+
 export const INPUT_REFUSAL_ZH =
   "哼，这句话本小姐先替你收起来。书房里只谈温柔、安全的话题……才、才不是担心你。换一句再说，好吗？";
 export const INPUT_REFUSAL_JA =

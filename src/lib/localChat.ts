@@ -5,7 +5,8 @@ import { extractMemories } from "./memoryExtract";
 import { readPlayerJson, setActivePlayerId, writePlayerJson } from "./playerStorage";
 
 export { setActivePlayerId };
-import { INPUT_REFUSAL_JA, INPUT_REFUSAL_ZH } from "./safetyCopy";
+import { checkCompliance } from "./compliance";
+import { COMPLIANCE_REFUSAL_JA, COMPLIANCE_REFUSAL_ZH } from "./safetyCopy";
 import { DEFAULT_PERSONA, type ChatMessage, type Emotion, type MemoryItem, type Persona } from "./types";
 
 export type LocalState = {
@@ -13,13 +14,6 @@ export type LocalState = {
   memories: MemoryItem[];
   messages: ChatMessage[];
 };
-
-const BLOCKLIST = ["自杀方法", "自制炸弹", "制作炸弹", "儿童色情", "how to make a bomb", "child porn", "kill yourself"];
-
-function unsafe(text: string): boolean {
-  const haystack = text.toLowerCase();
-  return BLOCKLIST.some((word) => haystack.includes(word.toLowerCase()));
-}
 
 export function loadLocalState(): LocalState {
   return {
@@ -44,18 +38,18 @@ export function localChatTurn(input: {
   const message = input.message.trim();
   const now = new Date().toISOString();
   const user: ChatMessage = { id: `local-u-${Date.now()}`, role: "user", content: message, createdAt: now };
-  if (unsafe(message)) {
+  if (!checkCompliance(message).allowed) {
     const assistant: ChatMessage = {
       id: `local-a-${Date.now()}`,
       role: "assistant",
-      content: INPUT_REFUSAL_ZH,
-      speechJa: INPUT_REFUSAL_JA,
+      content: COMPLIANCE_REFUSAL_ZH,
+      speechJa: COMPLIANCE_REFUSAL_JA,
       emotion: "shy",
       createdAt: now,
     };
     const state = { ...input.state, messages: [...input.state.messages, user, assistant] };
     saveLocalState(state);
-    return { state, reply: INPUT_REFUSAL_ZH, speechJa: INPUT_REFUSAL_JA, emotion: "shy", remembered: [] };
+    return { state, reply: COMPLIANCE_REFUSAL_ZH, speechJa: COMPLIANCE_REFUSAL_JA, emotion: "shy", remembered: [] };
   }
 
   const local = fallbackReply({
@@ -66,6 +60,11 @@ export function localChatTurn(input: {
     historyCount: input.state.messages.length,
     hour: input.hour,
   });
+  if (!checkCompliance(`${local.reply}\n${local.speechJa}`).allowed) {
+    local.reply = COMPLIANCE_REFUSAL_ZH;
+    local.speechJa = COMPLIANCE_REFUSAL_JA;
+    local.emotion = "shy";
+  }
   const remembered: string[] = [];
   const memories = [...input.state.memories];
   if (!input.gesture) {

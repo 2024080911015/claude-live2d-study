@@ -24,4 +24,6 @@ export interface Env {
   MAX_TOTAL_SPEND_USD?: string;
   INPUT_COST_PER_1M_USD?: string;
   OUTPUT_COST_PER_1M_USD?: string;
+  /** Optional comma/newline separated keywords, hot-added without a code change. */
+  EXTRA_BLOCKED_KEYWORDS?: string;
 }

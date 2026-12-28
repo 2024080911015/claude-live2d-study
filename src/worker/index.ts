@@ -9,7 +9,8 @@ import type { Env } from "./env";
 import { clip, json, rateLimit, stripClientSecrets } from "./http";
 import { completeChat, DEFAULT_MODEL, describeLlmError, envLlmConfig, type LlmConfig, type LlmTransport } from "./llm";
 import { LlmRelay } from "./llmRelay";
-import { moderateText, refusalPayload, safeOutputFallback } from "./moderation";
+import { checkCompliance, parseExtraKeywords } from "../lib/compliance";
+import { isComplianceReason, moderateText, refusalPayload, safeOutputFallback } from "./moderation";
 import { acquireQuota, peekQuota, QuotaGate, recordSpend, releaseQuota, estimateCostUsd, readQuotaConfig } from "./quota";
 import { isAuthFailure, resolvePlayer, type PlayerIdentity } from "./toyAuth";
 import { normalizeChatBase, safeFetch } from "./safeFetch";
@@ -267,6 +268,22 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
 
     const hourRaw = typeof body.hour === "number" ? body.hour : new Date().getUTCHours();
     const hour = Math.min(23, Math.max(0, Math.floor(hourRaw)));
+    const extraKeywords = parseExtraKeywords(env.EXTRA_BLOCKED_KEYWORDS);
+    const earlyCompliance = checkCompliance(message, extraKeywords);
+    if (!earlyCompliance.allowed) {
+      const refused = refusalPayload(true);
+      await addMessage(env.DB, playerId, "user", message);
+      const assistant = await addMessage(env.DB, playerId, "assistant", refused.reply, refused.emotion, refused.speech_ja);
+      return json(
+        {
+          ...refused,
+          remembered: [],
+          message: assistant,
+          memories: await listMemories(env.DB, playerId),
+        },
+        { cookie },
+      );
+    }
 
     const quota = await acquireQuota(env, playerId);
     if (!quota.ok) {
@@ -287,7 +304,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
         transport,
       });
       if (!inputCheck.allowed) {
-        const refused = refusalPayload();
+        const refused = refusalPayload(isComplianceReason(inputCheck.reason));
         await addMessage(env.DB, playerId, "user", message);
         const assistant = await addMessage(env.DB, playerId, "assistant", refused.reply, refused.emotion, refused.speech_ja);
         return json(
@@ -343,7 +360,7 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
             transport,
           });
           if (!outputCheck.allowed) {
-            const safe = safeOutputFallback();
+            const safe = safeOutputFallback(isComplianceReason(outputCheck.reason));
             reply = safe.reply;
             speechJa = safe.speechJa;
             emotion = safe.emotion;
@@ -382,6 +399,14 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
 
       if (!isEmotion(emotion)) emotion = detectEmotion(message, reply);
       if (!speechJa) speechJa = emotionSpeechJa(emotion);
+      if (!checkCompliance(`${reply}\n${speechJa}`, extraKeywords).allowed) {
+        const safe = safeOutputFallback(true);
+        reply = safe.reply;
+        speechJa = safe.speechJa;
+        emotion = safe.emotion;
+        source = "fallback";
+        remembered.length = 0;
+      }
 
       for (const item of extracted) {
         const saved = await addMemory(env.DB, playerId, item, "auto");
