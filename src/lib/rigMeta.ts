@@ -19,18 +19,18 @@ export const FALLBACK_RIG: RigMetadata = {
 };
 
 export const EXPRESSION_FILES = {
-  neutral: "/assets/claude_neutral.webp",
-  blink: "/assets/claude_blink.webp",
-  talk: "/assets/claude_talk.webp",
-  happy: "/assets/claude_happy.webp",
-  shy: "/assets/claude_shy.webp",
-  pout: "/assets/claude_pout.webp",
+  neutral: "./assets/claude_neutral.webp",
+  blink: "./assets/claude_blink.webp",
+  talk: "./assets/claude_talk.webp",
+  happy: "./assets/claude_happy.webp",
+  shy: "./assets/claude_shy.webp",
+  pout: "./assets/claude_pout.webp",
 } as const;
 
 export const BACKGROUND_FILES = {
-  day: "/assets/bg_day.webp",
-  dusk: "/assets/bg_dusk.webp",
-  night: "/assets/bg_night.webp",
+  day: "./assets/bg_day.webp",
+  dusk: "./assets/bg_dusk.webp",
+  night: "./assets/bg_night.webp",
 } as const;
 
 export type TimeOfDay = keyof typeof BACKGROUND_FILES;

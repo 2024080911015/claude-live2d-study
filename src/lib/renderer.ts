@@ -284,7 +284,7 @@ export class ClaudeStage {
     }));
     if (this.disposed) return;
     try {
-      const response = await fetch("/assets/rig_metadata.json", { cache: "no-cache" });
+      const response = await fetch("./assets/rig_metadata.json", { cache: "no-cache" });
       if (response.ok) this.rig = { ...FALLBACK_RIG, ...(await response.json()) };
     } catch {
       this.rig = FALLBACK_RIG;

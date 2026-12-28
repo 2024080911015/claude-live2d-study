@@ -3,14 +3,15 @@ import { buildSystemPrompt, emotionSpeechJa, fallbackReply } from "../lib/fallba
 import { parseGesture } from "../lib/interactionContext";
 import { extractMemories } from "../lib/memoryExtract";
 import { DEFAULT_PERSONA, type Emotion } from "../lib/types";
+import { applyCors, preflightResponse, rejectDisallowedOrigin } from "./cors";
 import { synthesizeJapaneseSpeech } from "./edgeTts";
 import type { Env } from "./env";
-import { clip, json, rateLimit, rejectCrossSite } from "./http";
+import { clip, json, rateLimit, stripClientSecrets } from "./http";
 import { completeChat, DEFAULT_MODEL, describeLlmError, envLlmConfig, type LlmConfig, type LlmTransport } from "./llm";
 import { LlmRelay } from "./llmRelay";
-
-export { LlmRelay };
-import { resolveOwner } from "./owner";
+import { moderateText, refusalPayload, safeOutputFallback } from "./moderation";
+import { acquireQuota, peekQuota, QuotaGate, recordSpend, releaseQuota, estimateCostUsd, readQuotaConfig } from "./quota";
+import { isAuthFailure, resolvePlayer, type PlayerIdentity } from "./toyAuth";
 import { normalizeChatBase, safeFetch } from "./safeFetch";
 import {
   addMemory,
@@ -23,6 +24,8 @@ import {
   savePersona,
   updateMemory,
 } from "./store";
+
+export { LlmRelay, QuotaGate };
 
 const RELAY_NAME = "us-llm-proxy";
 const RELAY_ORIGIN = "https://llm-relay.internal";
@@ -48,11 +51,6 @@ function isOfficialOpenAi(baseUrl: string): boolean {
   }
 }
 
-/**
- * Route calls to api.openai.com through the US relay. If the relay itself fails (binding
- * missing, DO error), fall back to a direct fetch so non-HK visitors still get served.
- * Custom third-party endpoints keep the direct path.
- */
 type CfInfo = { colo?: string; country?: string };
 
 function cfInfo(request: Request): { edge: string; country: string } {
@@ -129,23 +127,6 @@ async function relayLocation(env: Env): Promise<{ colo: string; loc: string; jur
   }
 }
 
-function userLlmConfig(body: Record<string, unknown>): LlmConfig | null {
-  const apiKey = clip(body.apiKey, 300);
-  if (!apiKey) return null;
-  return {
-    apiKey,
-    baseUrl: normalizeChatBase(clip(body.baseUrl, 300) || "https://api.openai.com/v1"),
-    model: clip(body.model, 80) || DEFAULT_MODEL,
-  };
-}
-
-function speechUrl(endpoint: string): string {
-  const trimmed = endpoint.trim().replace(/\/+$/, "");
-  if (trimmed.endsWith("/audio/speech") || trimmed.endsWith("/tts") || trimmed.includes("?")) return trimmed;
-  if (trimmed.endsWith("/v1")) return `${trimmed}/audio/speech`;
-  return trimmed;
-}
-
 function audioResponse(bytes: Uint8Array, type: string, cookie?: string, extraHeaders?: Record<string, string>): Response {
   const headers = new Headers({
     "content-type": type,
@@ -156,8 +137,20 @@ function audioResponse(bytes: Uint8Array, type: string, cookie?: string, extraHe
   return new Response(bytes.slice().buffer, { status: 200, headers });
 }
 
+async function requirePlayer(request: Request, env: Env): Promise<PlayerIdentity | Response> {
+  const player = await resolvePlayer(request, env);
+  if (isAuthFailure(player)) return json({ error: player.error, code: "UNAUTHORIZED" }, { status: player.status });
+  return player;
+}
+
+function isPlayer(value: PlayerIdentity | Response): value is PlayerIdentity {
+  return !(value instanceof Response);
+}
+
 async function handleApi(request: Request, env: Env, pathname: string): Promise<Response> {
   const method = request.method.toUpperCase();
+  const denied = rejectDisallowedOrigin(request, env);
+  if (denied) return denied;
 
   if (pathname === "/api/diag" && method === "GET") {
     const stub = usRelayStub(env);
@@ -181,30 +174,31 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
     });
   }
 
+  const playerOrError = await requirePlayer(request, env);
+  if (!isPlayer(playerOrError)) return playerOrError;
+  const { playerId, cookie } = playerOrError;
+
   if (pathname === "/api/bootstrap" && method === "GET") {
-    const { owner, cookie } = resolveOwner(request);
-    const [persona, memories, messages] = await Promise.all([
-      getPersona(env.DB, owner),
-      listMemories(env.DB, owner),
-      listMessages(env.DB, owner, 60),
+    const [persona, memories, messages, quota] = await Promise.all([
+      getPersona(env.DB, playerId),
+      listMemories(env.DB, playerId),
+      listMessages(env.DB, playerId, 60),
+      peekQuota(env, playerId),
     ]);
-    return json({ persona, memories, messages, llmConfigured: Boolean(envLlmConfig(env)) }, { cookie });
+    return json({ persona, memories, messages, llmConfigured: Boolean(envLlmConfig(env)), quota, playerId }, { cookie });
   }
 
   if (pathname === "/api/persona") {
     if (method === "GET") {
-      const { owner, cookie } = resolveOwner(request);
-      return json({ persona: await getPersona(env.DB, owner) }, { cookie });
+      return json({ persona: await getPersona(env.DB, playerId) }, { cookie });
     }
     if (method === "PUT") {
-      const blocked = rejectCrossSite(request);
-      if (blocked) return blocked;
-      const { owner, cookie } = resolveOwner(request);
-      if (!rateLimit(`persona:${owner}`, 20, 60_000)) {
+      if (!rateLimit(`persona:${playerId}`, 20, 60_000)) {
         return json({ error: "保存太频繁，请稍后再试" }, { status: 429, cookie });
       }
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body) return json({ error: "请求格式不正确" }, { status: 400, cookie });
+      const raw = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!raw) return json({ error: "请求格式不正确" }, { status: 400, cookie });
+      const body = stripClientSecrets(raw);
       const persona = {
         name: clip(body.name, 40) || DEFAULT_PERSONA.name,
         personality: clip(body.personality, 400) || DEFAULT_PERSONA.personality,
@@ -212,250 +206,225 @@ async function handleApi(request: Request, env: Env, pathname: string): Promise<
         addressAs: clip(body.addressAs, 20) || DEFAULT_PERSONA.addressAs,
         systemPrompt: clip(body.systemPrompt, 2000),
       };
-      await savePersona(env.DB, owner, persona);
+      await savePersona(env.DB, playerId, persona);
       return json({ persona }, { cookie });
     }
   }
 
   if (pathname === "/api/history") {
     if (method === "GET") {
-      const { owner, cookie } = resolveOwner(request);
-      return json({ messages: await listMessages(env.DB, owner, 80) }, { cookie });
+      return json({ messages: await listMessages(env.DB, playerId, 80) }, { cookie });
     }
     if (method === "DELETE") {
-      const blocked = rejectCrossSite(request);
-      if (blocked) return blocked;
-      const { owner, cookie } = resolveOwner(request);
-      await clearMessages(env.DB, owner);
+      await clearMessages(env.DB, playerId);
       return json({ messages: [] }, { cookie });
     }
   }
 
   if (pathname === "/api/memory") {
     if (method === "GET") {
-      const { owner, cookie } = resolveOwner(request);
-      return json({ memories: await listMemories(env.DB, owner) }, { cookie });
+      return json({ memories: await listMemories(env.DB, playerId) }, { cookie });
     }
     if (method === "POST") {
-      const blocked = rejectCrossSite(request);
-      if (blocked) return blocked;
-      const { owner, cookie } = resolveOwner(request);
-      if (!rateLimit(`memory:${owner}`, 40, 60_000)) {
+      if (!rateLimit(`memory:${playerId}`, 40, 60_000)) {
         return json({ error: "操作太频繁，请稍后再试" }, { status: 429, cookie });
       }
       const body = (await request.json().catch(() => null)) as { content?: unknown } | null;
       const content = clip(body?.content, 200);
       if (content.length < 2) return json({ error: "记忆内容太短" }, { status: 400, cookie });
-      const memory = await addMemory(env.DB, owner, content, "manual");
-      return json({ memory, memories: await listMemories(env.DB, owner) }, { cookie });
+      const memory = await addMemory(env.DB, playerId, content, "manual");
+      return json({ memory, memories: await listMemories(env.DB, playerId) }, { cookie });
     }
     if (method === "PATCH" || method === "PUT") {
-      const blocked = rejectCrossSite(request);
-      if (blocked) return blocked;
-      const { owner, cookie } = resolveOwner(request);
       const body = (await request.json().catch(() => null)) as { id?: unknown; content?: unknown } | null;
       const id = clip(body?.id, 80);
       const content = clip(body?.content, 200);
       if (!id || content.length < 2) return json({ error: "记忆内容不完整" }, { status: 400, cookie });
-      const ok = await updateMemory(env.DB, owner, id, content);
+      const ok = await updateMemory(env.DB, playerId, id, content);
       if (!ok) return json({ error: "没有找到这条记忆" }, { status: 404, cookie });
-      return json({ memories: await listMemories(env.DB, owner) }, { cookie });
+      return json({ memories: await listMemories(env.DB, playerId) }, { cookie });
     }
     if (method === "DELETE") {
-      const blocked = rejectCrossSite(request);
-      if (blocked) return blocked;
-      const { owner, cookie } = resolveOwner(request);
       const url = new URL(request.url);
       const id = clip(url.searchParams.get("id"), 80);
       if (!id) return json({ error: "缺少记忆编号" }, { status: 400, cookie });
-      const ok = await deleteMemory(env.DB, owner, id);
+      const ok = await deleteMemory(env.DB, playerId, id);
       if (!ok) return json({ error: "没有找到这条记忆" }, { status: 404, cookie });
-      return json({ memories: await listMemories(env.DB, owner) }, { cookie });
+      return json({ memories: await listMemories(env.DB, playerId) }, { cookie });
     }
   }
 
   if (pathname === "/api/chat" && method === "POST") {
-    const blocked = rejectCrossSite(request);
-    if (blocked) return blocked;
-    const { owner, cookie } = resolveOwner(request);
-    if (!rateLimit(`chat:${owner}`, 24, 60_000)) {
-      return json({ error: "说得太快了，请稍等片刻" }, { status: 429, cookie });
+    if (!rateLimit(`chat:${playerId}`, 24, 60_000)) {
+      return json({ error: "说得太快了，请稍等片刻", code: "RATE_LIMIT" }, { status: 429, cookie });
     }
 
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    const message = clip(body?.message, 2000);
+    const rawBody = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const body = stripClientSecrets(rawBody);
+    const message = clip(body.message, 2000);
     if (!message) return json({ error: "请先写下一句话" }, { status: 400, cookie });
-    const gesture = parseGesture(body?.gesture);
+    const gesture = parseGesture(body.gesture);
 
-    const hourRaw = typeof body?.hour === "number" ? body.hour : new Date().getUTCHours();
+    const hourRaw = typeof body.hour === "number" ? body.hour : new Date().getUTCHours();
     const hour = Math.min(23, Math.max(0, Math.floor(hourRaw)));
 
-    const [persona, memories, history] = await Promise.all([
-      getPersona(env.DB, owner),
-      listMemories(env.DB, owner),
-      listMessages(env.DB, owner, 16),
-    ]);
+    const quota = await acquireQuota(env, playerId);
+    if (!quota.ok) {
+      return json(
+        { error: quota.error, code: quota.code, quota: quota.snapshot },
+        { status: quota.status, cookie },
+      );
+    }
 
-    await addMessage(env.DB, owner, "user", message);
+    try {
+      const envConfig = envLlmConfig(env);
+      const transport = envConfig ? relayTransport(env, envConfig, request) : undefined;
+      const inputCheck = await moderateText({
+        text: message,
+        kind: "input",
+        env,
+        config: envConfig,
+        transport,
+      });
+      if (!inputCheck.allowed) {
+        const refused = refusalPayload();
+        await addMessage(env.DB, playerId, "user", message);
+        const assistant = await addMessage(env.DB, playerId, "assistant", refused.reply, refused.emotion, refused.speech_ja);
+        return json(
+          {
+            ...refused,
+            remembered: [],
+            message: assistant,
+            memories: await listMemories(env.DB, playerId),
+            quota: quota.snapshot,
+          },
+          { cookie },
+        );
+      }
 
-    const extracted = extractMemories(message);
-    // A key typed into the browser settings is only an optional override. If that custom
-    // key/base URL/model fails (invalid key, stale model name such as gpt-4o-mini, bad URL),
-    // fall back to the site's own configured model (env OPENAI_MODEL, gpt-6-luna) instead of
-    // dropping straight to the local scripted replies. Without a custom key the browser's
-    // model/baseUrl values are ignored entirely.
-    const userConfig = body ? userLlmConfig(body) : null;
-    const envConfig = envLlmConfig(env);
-    const config = userConfig ?? envConfig;
-    let reply = "";
-    let speechJa = "";
-    let emotion: Emotion = "neutral";
-    let source: "llm" | "fallback" = "fallback";
-    let notice = "";
-    let failure: unknown = null;
-    const remembered: string[] = [];
+      const [persona, memories, history] = await Promise.all([
+        getPersona(env.DB, playerId),
+        listMemories(env.DB, playerId),
+        listMessages(env.DB, playerId, 16),
+      ]);
 
-    if (config) {
-      const system = buildSystemPrompt(persona, memories, gesture);
-      // On touch turns, only extract memories from the user's own text below.
-      // A model may otherwise infer a lasting preference from a single gesture.
-      try {
-        const result = await completeChat({
-          config,
-          system,
-          history,
-          message,
-          transport: relayTransport(env, config, request),
-        });
-        reply = result.reply;
-        speechJa = result.speechJa;
-        emotion = result.emotion;
-        source = "llm";
-        for (const item of gesture ? [] : result.remember) {
-          const saved = await addMemory(env.DB, owner, item.slice(0, 200), "auto");
-          if (saved) remembered.push(saved.content);
-        }
-      } catch (error) {
-        failure = error;
-        let recovered = false;
-        if (userConfig && envConfig) {
-          try {
-            const result = await completeChat({
-              config: envConfig,
-              system,
-              history,
-              message,
-              transport: relayTransport(env, envConfig, request),
-            });
-            reply = result.reply;
-            speechJa = result.speechJa;
-            emotion = result.emotion;
-            source = "llm";
-            recovered = true;
+      await addMessage(env.DB, playerId, "user", message);
+
+      const extracted = extractMemories(message);
+      let reply = "";
+      let speechJa = "";
+      let emotion: Emotion = "neutral";
+      let source: "llm" | "fallback" = "fallback";
+      let notice = "";
+      let failure: unknown = null;
+      const remembered: string[] = [];
+      let usage: { promptTokens: number; completionTokens: number } | null = null;
+
+      if (envConfig) {
+        const system = buildSystemPrompt(persona, memories, gesture);
+        try {
+          const result = await completeChat({
+            config: envConfig,
+            system,
+            history,
+            message,
+            transport,
+          });
+          reply = result.reply;
+          speechJa = result.speechJa;
+          emotion = result.emotion;
+          source = "llm";
+          usage = result.usage;
+          const outputCheck = await moderateText({
+            text: `${result.reply}\n${result.speechJa}`,
+            kind: "output",
+            env,
+            config: envConfig,
+            transport,
+          });
+          if (!outputCheck.allowed) {
+            const safe = safeOutputFallback();
+            reply = safe.reply;
+            speechJa = safe.speechJa;
+            emotion = safe.emotion;
+            source = "fallback";
+            notice = "";
+          } else {
             for (const item of gesture ? [] : result.remember) {
-              const saved = await addMemory(env.DB, owner, item.slice(0, 200), "auto");
+              const saved = await addMemory(env.DB, playerId, item.slice(0, 200), "auto");
               if (saved) remembered.push(saved.content);
             }
-          } catch (retryError) {
-            recovered = false;
-            failure = retryError;
           }
-        }
-        if (!recovered) {
-          notice = `云端模型暂时不可用，已改由书房里的克劳德继续陪你说话。（错误 ${describeLlmError(failure)}）`;
+        } catch (error) {
+          failure = error;
+          notice = `云端这会儿不给面子，本小姐先用书房里的本地陪伴继续听你说。（${describeLlmError(failure)}）`;
         }
       }
+
+      if (!envConfig) {
+        notice = "云端钥匙还没备好，本小姐先用本地陪伴继续听你说。";
+      }
+
+      if (!reply) {
+        const local = fallbackReply({
+          message,
+          gesture,
+          persona,
+          memories,
+          historyCount: history.length,
+          hour,
+        });
+        reply = local.reply;
+        speechJa = local.speechJa;
+        emotion = local.emotion;
+        source = "fallback";
+      }
+
+      if (!isEmotion(emotion)) emotion = detectEmotion(message, reply);
+      if (!speechJa) speechJa = emotionSpeechJa(emotion);
+
+      for (const item of extracted) {
+        const saved = await addMemory(env.DB, playerId, item, "auto");
+        if (saved) remembered.push(saved.content);
+      }
+
+      if (envConfig) {
+        const config = readQuotaConfig(env);
+        await recordSpend(env, estimateCostUsd(usage, message.length + reply.length, config));
+      }
+
+      const assistant = await addMessage(env.DB, playerId, "assistant", reply, emotion, speechJa);
+      return json(
+        {
+          reply,
+          speech_ja: speechJa,
+          emotion,
+          source,
+          notice,
+          remembered,
+          message: assistant,
+          memories: await listMemories(env.DB, playerId),
+          quota: quota.snapshot,
+        },
+        { cookie },
+      );
+    } finally {
+      await releaseQuota(env, quota.leaseId);
     }
-
-    if (!config) {
-      notice = "云端模型暂时不可用，已改由书房里的克劳德继续陪你说话。（错误 未配置密钥）";
-    }
-
-    if (!reply) {
-      const local = fallbackReply({
-        message,
-        gesture,
-        persona,
-        memories,
-        historyCount: history.length,
-        hour,
-      });
-      reply = local.reply;
-      speechJa = local.speechJa;
-      emotion = local.emotion;
-      source = "fallback";
-    }
-
-    if (!isEmotion(emotion)) emotion = detectEmotion(message, reply);
-    if (!speechJa) speechJa = emotionSpeechJa(emotion);
-
-    for (const item of extracted) {
-      const saved = await addMemory(env.DB, owner, item, "auto");
-      if (saved) remembered.push(saved.content);
-    }
-
-    const assistant = await addMessage(env.DB, owner, "assistant", reply, emotion, speechJa);
-    return json(
-      {
-        reply,
-        speech_ja: speechJa,
-        emotion,
-        source,
-        notice,
-        remembered,
-        message: assistant,
-        memories: await listMemories(env.DB, owner),
-      },
-      { cookie },
-    );
   }
 
   if (pathname === "/api/tts" && method === "POST") {
-    const blocked = rejectCrossSite(request);
-    if (blocked) return blocked;
-    const { owner, cookie } = resolveOwner(request);
-    if (!rateLimit(`tts:${owner}`, 20, 60_000)) {
+    if (!rateLimit(`tts:${playerId}`, 20, 60_000)) {
       return json({ error: "语音请求太频繁，请稍后再试" }, { status: 429, cookie });
     }
 
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    const text = clip(body?.text, 800);
+    const body = stripClientSecrets((await request.json().catch(() => null)) as Record<string, unknown> | null);
+    const text = clip(body.text, 800);
     if (!text) return json({ error: "缺少要朗读的日语句子" }, { status: 400, cookie });
 
-    const endpoint = clip(body?.endpoint, 400);
-    const custom = body?.custom === true && endpoint.length > 0;
-
-    if (custom) {
-      const apiKey = clip(body?.apiKey, 300);
-      const voice = clip(body?.voice, 80) || "alloy";
-      const model = clip(body?.model, 80) || "tts-1";
-      try {
-        const url = speechUrl(endpoint);
-        const headers: Record<string, string> = { "content-type": "application/json" };
-        if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-        const payload = url.includes("/audio/speech")
-          ? { model, voice, input: text, response_format: "mp3" }
-          : { text, voice, input: text, speech_ja: text };
-        const { response, bytes } = await safeFetch(
-          url,
-          { method: "POST", headers, body: JSON.stringify(payload) },
-          8_000_000,
-        );
-        if (!response.ok) return json({ error: "外部语音服务暂时不可用" }, { status: 502, cookie });
-        const type = response.headers.get("content-type") || "audio/mpeg";
-        if (!type.startsWith("audio/") && !type.includes("octet-stream") && !type.includes("mpeg")) {
-          return json({ error: "外部语音服务没有返回音频" }, { status: 502, cookie });
-        }
-        return audioResponse(bytes, type.startsWith("audio/") ? type : "audio/mpeg", cookie);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "语音合成失败";
-        return json({ error: message }, { status: 400, cookie });
-      }
-    }
-
-    const rate = typeof body?.rate === "number" ? body.rate : 1;
-    const pitch = typeof body?.pitch === "number" ? body.pitch : 1;
-    const voice = clip(body?.voice, 40) || "ja-JP-NanamiNeural";
+    const rate = typeof body.rate === "number" ? body.rate : 1;
+    const pitch = typeof body.pitch === "number" ? body.pitch : 1;
+    const voice = clip(body.voice, 40) || "ja-JP-NanamiNeural";
     try {
       const result = await synthesizeJapaneseSpeech({ text, voice, rate, pitch });
       const extra: Record<string, string> = { "x-claude-voice": result.voice };
@@ -474,11 +443,15 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) {
+      if (request.method.toUpperCase() === "OPTIONS") {
+        return preflightResponse(request, env);
+      }
       try {
-        return await handleApi(request, env, url.pathname);
+        const response = await handleApi(request, env, url.pathname);
+        return applyCors(response, request, env);
       } catch (err) {
         const message = err instanceof Error ? err.message : "服务内部错误";
-        return json({ error: message }, { status: 500 });
+        return applyCors(json({ error: message }, { status: 500 }), request, env);
       }
     }
     return env.ASSETS.fetch(request);

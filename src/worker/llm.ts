@@ -22,7 +22,13 @@ export function envLlmConfig(env: Env): LlmConfig | null {
   };
 }
 
-type ParsedReply = { reply: string; speechJa: string; emotion: Emotion; remember: string[] };
+type ParsedReply = {
+  reply: string;
+  speechJa: string;
+  emotion: Emotion;
+  remember: string[];
+  usage: { promptTokens: number; completionTokens: number } | null;
+};
 
 /** Extract every balanced top-level {...} block from text (ignoring braces inside strings). */
 function extractJsonObjects(text: string): Array<{ start: number; end: number; text: string }> {
@@ -110,6 +116,7 @@ function parseModelJson(raw: string): ParsedReply | null {
       speechJa: speechRaw.trim().slice(0, 800) || emotionSpeechJa(emotion),
       emotion,
       remember,
+      usage: null,
     };
   }
   return null;
@@ -205,15 +212,19 @@ async function requestOnce(
   }
   let payload: {
     choices?: Array<{ message?: { content?: unknown; refusal?: unknown }; finish_reason?: string }>;
+    usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
   };
   try {
     payload = JSON.parse(text);
   } catch {
     throw new LlmError("模型服务返回了无法解析的内容", 502);
   }
+  const promptTokens = typeof payload.usage?.prompt_tokens === "number" ? payload.usage.prompt_tokens : 0;
+  const completionTokens = typeof payload.usage?.completion_tokens === "number" ? payload.usage.completion_tokens : 0;
   return {
     content: contentToText(payload.choices?.[0]?.message?.content),
     finish: payload.choices?.[0]?.finish_reason ?? "",
+    usage: promptTokens || completionTokens ? { promptTokens, completionTokens } : null,
   };
 }
 
@@ -233,7 +244,7 @@ export async function completeChat(input: {
   // so temperature is intentionally omitted and the model default is used.
   // Ask for a JSON object; if a custom endpoint rejects response_format, retry without it.
   const transport = input.transport ?? safeFetch;
-  let result: { content: string; finish: string };
+  let result: { content: string; finish: string; usage: { promptTokens: number; completionTokens: number } | null };
   try {
     result = await requestOnce(input.config, messages, { response_format: { type: "json_object" } }, transport);
   } catch (error) {
@@ -251,12 +262,12 @@ export async function completeChat(input: {
     result = await requestOnce(input.config, messages, {}, transport);
   }
   const parsed = parseModelJson(result.content);
-  if (parsed) return parsed;
+  if (parsed) return { ...parsed, usage: result.usage };
   // Plain-text answer: never show raw JSON fragments to the user.
   const reply = stripFences(result.content)
     .replace(/\{[\s\S]*\}\s*$/, "")
     .trim()
     .slice(0, 1200);
   if (!reply) throw new LlmError("模型没有返回可用内容", 502);
-  return { reply, speechJa: emotionSpeechJa("neutral"), emotion: "neutral", remember: [] };
+  return { reply, speechJa: emotionSpeechJa("neutral"), emotion: "neutral", remember: [], usage: result.usage };
 }

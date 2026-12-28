@@ -10,7 +10,7 @@ import type { Emotion } from "@/lib/types";
 export type { LiveStage };
 
 const CUSTOM_MODEL = import.meta.env.VITE_LIVE2D_MODEL?.trim();
-const SAMPLE = "https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display@0.4.0/test/assets/haru/haru_greeter_t03.model3.json";
+const SAMPLE = CUSTOM_MODEL || "";
 
 type Props = {
   mouthRef: RefObject<number>;

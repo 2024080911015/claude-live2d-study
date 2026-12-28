@@ -23,6 +23,7 @@
     "src/main.tsx",
     "src/components",
     "src/lib",
+    "src/vite-env.d.ts",
     "vite.config.ts"
   ]
 }
