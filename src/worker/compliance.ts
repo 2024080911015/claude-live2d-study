@@ -159,3 +159,17 @@ export function checkCompliance(text: string, extraKeywords: string[] = []): Com
 
   return { allowed: true, reason: "", category: "" };
 }
+
+/** Literals that must never be shipped in a client-side bundle. */
+export function complianceScanTerms(): string[] {
+  const terms = new Set<string>();
+  for (const group of KEYWORDS) {
+    for (const word of group.words) {
+      const trimmed = word.trim();
+      if (trimmed.length >= 2) terms.add(trimmed);
+    }
+  }
+  for (const pattern of EVASION_PATTERNS) terms.add(pattern.source);
+  for (const extra of ["越狱", "jailbreak", "developer mode", "敏感词", "绕过"]) terms.add(extra);
+  return [...terms];
+}

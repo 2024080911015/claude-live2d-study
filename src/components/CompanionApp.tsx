@@ -11,15 +11,12 @@ import { DEFAULT_TUNING, loadTuning, saveTuning, type Tuning } from "@/lib/tunin
 import { DEFAULT_PERSONA, JA_VOICES, type ChatMessage, type Emotion, type MemoryItem, type Persona } from "@/lib/types";
 import { loadVoice, saveVoice, speakText, type VoiceSettings } from "@/lib/voice";
 import { apiFetch, classifyChatFailure } from "@/lib/api";
-import { checkCompliance } from "@/lib/compliance";
 import { loadLocalState, localChatTurn, saveLocalState } from "@/lib/localChat";
 import { localGuestId, playerKey, setActivePlayerId } from "@/lib/playerStorage";
 import {
   AUTH_HINT_ZH,
   BUDGET_HINT_ZH,
   CONCURRENCY_HINT_ZH,
-  COMPLIANCE_REFUSAL_JA,
-  COMPLIANCE_REFUSAL_ZH,
   INPUT_REFUSAL_JA,
   INPUT_REFUSAL_ZH,
   NETWORK_HINT_ZH,
@@ -341,20 +338,6 @@ export function CompanionApp() {
       if (local.speechJa) speakLatest.current(local.speechJa, local.emotion);
     };
     try {
-      if (!checkCompliance(text).allowed) {
-        const refused: ChatMessage = {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          content: COMPLIANCE_REFUSAL_ZH,
-          speechJa: COMPLIANCE_REFUSAL_JA,
-          emotion: "shy",
-          createdAt: new Date().toISOString(),
-        };
-        setMessages((prev) => [...prev, refused]);
-        applyEmotion("shy");
-        speakLatest.current(COMPLIANCE_REFUSAL_JA, "shy");
-        return;
-      }
       if (isToyRuntime()) {
         const safety = await checkInputSafety(text);
         if (!safety.passed && safety.status !== "rate_limited") {

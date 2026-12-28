@@ -118,20 +118,17 @@ npx wrangler login
 # 如需新建 D1
 npx wrangler d1 create claude-study-db
 
-# 创建额度 KV，把返回的 id / preview_id 填进 wrangler.jsonc 与 wrangler.toml
+# 额度 KV 的生产 id 已写在 wrangler.jsonc（与 wrangler.toml）。不要再填占位 preview_id。
 npx wrangler kv namespace create QUOTA_KV
-npx wrangler kv namespace create QUOTA_KV --preview
 
 npm run db:migrate
 
 npx wrangler secret put OPENAI_API_KEY
 npx wrangler secret put OPENAI_BASE_URL          # 可选，默认 https://api.openai.com/v1
 npx wrangler secret put OPENAI_MODEL             # 可选，默认 gpt-6-luna
-npx wrangler secret put BILI_TOY_JWKS_URL        # Toy JWT 公钥地址
-# 或者：
-npx wrangler secret put BILI_TOY_VERIFY_URL      # 官方回源校验地址
-npx wrangler secret put BILI_TOY_ISSUER          # 可选
-npx wrangler secret put BILI_TOY_AUDIENCE        # 可选
+# BILI_TOY_JWKS_URL 与 BILI_TOY_ISSUER 已作为普通 var 写在 wrangler.jsonc。
+# BILI_TOY_AUDIENCE 先不要写，拿到 Toy ID 后再配。
+npx wrangler secret put BILI_TOY_VERIFY_URL      # 可选，官方回源校验地址
 
 npm run deploy
 ```
@@ -192,7 +189,8 @@ npm run build:toy
 - 不提供玩家自定义 API Key、接口地址或第三方登录
 - 不提供自建昵称/头像；Toy 内称呼使用 SDK 返回的 B 站昵称
 - 玩家在 Toy 内发送文本前会调用 `toy.checkInputSafety`
-- 前端、本地对话和后端共用敏感词合规过滤；政治、领导人、色情暴恐等话题会以角色口吻拒绝，且不会把这类请求发给大模型
+- 敏感词表与合规正则只放在 Cloudflare Worker。前端包不包含这些词条；`/api/chat` 失败时，本地只回复写好的书房台词，不复述用户原文
+- Toy 压缩包会排除 `_headers`。Cloudflare 静态资源构建仍保留 `public/_headers`
 
 前端请求会设置 `mode: "cors"`，并附带身份令牌。同一套前端部署在 `https://claude.ourforever.org` 时默认走同域 `/api`。
 

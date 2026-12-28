@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import { checkCompliance, parseExtraKeywords } from "../lib/compliance";
+import { checkCompliance, parseExtraKeywords } from "./compliance";
 import {
   COMPLIANCE_REFUSAL_JA,
   COMPLIANCE_REFUSAL_ZH,
