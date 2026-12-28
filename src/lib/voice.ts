@@ -1,3 +1,5 @@
+import { apiFetch } from "./api";
+import { playerKey } from "./playerStorage";
 import { deliveryFor, syllables, type Delivery } from "./prosody";
 import { tightenPauses } from "./speechTiming";
 import type { Emotion, JaVoiceId } from "./types";
@@ -9,14 +11,9 @@ export type VoiceSettings = {
   pitch: number;
   neuralVoice: JaVoiceId;
   showJapanese: boolean;
-  useCustomTts: boolean;
-  ttsEndpoint: string;
-  ttsKey: string;
-  ttsVoice: string;
-  ttsModel: string;
 };
 
-export const VOICE_KEY = "claude-companion-voice";
+export const VOICE_KEY = "voice";
 
 export const DEFAULT_VOICE: VoiceSettings = {
   muted: false,
@@ -25,16 +22,11 @@ export const DEFAULT_VOICE: VoiceSettings = {
   pitch: 1.05,
   neuralVoice: "ja-JP-NanamiNeural",
   showJapanese: true,
-  useCustomTts: false,
-  ttsEndpoint: "",
-  ttsKey: "",
-  ttsVoice: "alloy",
-  ttsModel: "tts-1",
 };
 
 export function loadVoice(): VoiceSettings {
   try {
-    const raw = localStorage.getItem(VOICE_KEY);
+    const raw = localStorage.getItem(playerKey(VOICE_KEY)) ?? localStorage.getItem("claude-companion-voice");
     if (!raw) return { ...DEFAULT_VOICE };
     const parsed = JSON.parse(raw) as Partial<VoiceSettings>;
     const neuralVoice =
@@ -48,7 +40,7 @@ export function loadVoice(): VoiceSettings {
 }
 
 export function saveVoice(settings: VoiceSettings) {
-  localStorage.setItem(VOICE_KEY, JSON.stringify(settings));
+  localStorage.setItem(playerKey(VOICE_KEY), JSON.stringify(settings));
 }
 
 export function pickJapaneseFemaleVoice(): SpeechSynthesisVoice | null {
@@ -215,32 +207,20 @@ export function speakText(
     try {
       // Start the audio context inside the initiating gesture on mobile.
       context = new AudioContext();
-      const custom = Boolean(settings.useCustomTts && settings.ttsEndpoint.trim());
       guard = window.setTimeout(() => {
         abort.abort();
         speakBrowser();
-      }, custom ? 24000 : 12000);
-      const response = await fetch("/api/tts", {
+      }, 12000);
+      const response = await apiFetch("/api/tts", {
         signal: abort.signal,
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          custom
-            ? {
-                text: speechJa,
-                custom: true,
-                endpoint: settings.ttsEndpoint,
-                apiKey: settings.ttsKey,
-                voice: settings.ttsVoice,
-                model: settings.ttsModel,
-              }
-            : {
-                text: phrase.text,
-                voice: settings.neuralVoice,
-                rate: phrase.rate,
-                pitch: phrase.pitch,
-              },
-        ),
+        body: JSON.stringify({
+          text: phrase.text,
+          voice: settings.neuralVoice,
+          rate: phrase.rate,
+          pitch: phrase.pitch,
+        }),
       });
       if (stopped || usingBrowser) return;
       if (!response.ok) throw new Error("tts");
@@ -250,7 +230,7 @@ export function speakText(
       const blob = await response.blob();
       if (stopped) return;
       if (!blob.type.startsWith("audio/") && blob.size < 200) throw new Error("tts");
-      if (!usingBrowser) await playBuffer(blob, !custom);
+      if (!usingBrowser) await playBuffer(blob, true);
     } catch {
       if (!stopped) speakBrowser();
     }

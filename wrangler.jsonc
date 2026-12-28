@@ -15,8 +15,14 @@
       "database_id": "3cb1a948-b3b6-4e84-b75c-91aff03fd71f"
     }
   ],
+  "kv_namespaces": [
+    {
+      "binding": "QUOTA_KV",
+      "id": "replace-with-quota-kv-id",
+      "preview_id": "replace-with-quota-kv-preview-id"
+    }
+  ],
   "placement": {
-    // Also run the Worker itself near US East (closest colo to api.openai.com's region).
     "region": "aws:us-east-1"
   },
   "durable_objects": {
@@ -24,6 +30,10 @@
       {
         "name": "LLM_RELAY",
         "class_name": "LlmRelay"
+      },
+      {
+        "name": "QUOTA",
+        "class_name": "QuotaGate"
       }
     ]
   },
@@ -31,11 +41,25 @@
     {
       "tag": "v1-llm-relay",
       "new_sqlite_classes": ["LlmRelay"]
+    },
+    {
+      "tag": "v2-quota-gate",
+      "new_sqlite_classes": ["QuotaGate"]
     }
   ],
   "vars": {
     "OPENAI_BASE_URL": "https://api.openai.com/v1",
-    "OPENAI_MODEL": "gpt-6-luna"
+    "OPENAI_MODEL": "gpt-6-luna",
+    "OPENAI_MODERATION_MODEL": "omni-moderation-latest",
+    "ALLOWED_ORIGINS": "https://www.bilibili.com,https://m.bilibili.com,https://claude.ourforever.org",
+    "DAILY_USER_LIMIT": "30",
+    "DAILY_GLOBAL_LIMIT": "2000",
+    "MAX_CONCURRENT_PER_USER": "1",
+    "MAX_CONCURRENT_GLOBAL": "20",
+    "MAX_TOTAL_SPEND_USD": "10",
+    "INPUT_COST_PER_1M_USD": "0.15",
+    "OUTPUT_COST_PER_1M_USD": "0.60",
+    "ALLOW_DEV_BYPASS": "false"
   },
   "routes": [
     {

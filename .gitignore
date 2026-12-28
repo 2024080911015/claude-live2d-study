@@ -8,3 +8,4 @@ dist-worker/
 !.env.example
 .DS_Store
 *.log
+claude-study-toy.zip

@@ -6,14 +6,14 @@ import type { Tuning } from "./tuning";
 
 export type LiveStage = Pick<ClaudeStage, "headAnchor" | "headSize" | "hitTest" | "setTouch">;
 
-// Keep the proprietary Core on Live2D's official host. The other libraries
-// are version-locked npm dependencies, loaded only on entering this view.
+// Toy packages cannot load third-party CDNs. Cubism Core is used only when a
+// local copy is shipped beside the app (for example ./live2d/live2dcubismcore.min.js).
 let coreReady: Promise<void> | undefined;
 export function loadCubismCore() {
   if ("Live2DCubismCore" in window) return Promise.resolve();
   return (coreReady ??= new Promise<void>((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js";
+    script.src = "./live2d/live2dcubismcore.min.js";
     script.async = true;
     script.referrerPolicy = "no-referrer";
     const timer = window.setTimeout(fail, 20000);

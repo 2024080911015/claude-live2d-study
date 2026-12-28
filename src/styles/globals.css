@@ -299,6 +299,7 @@ button.active:not(:disabled):hover, .composer button[type=submit]:not(:disabled)
   .chat-tools button { padding: 0 6px; font-size: 12px; }
   .chat-tools .history-toggle { margin: 0; }
   .emotion-tag { font-size: 11px; padding: 1px 7px; }
+.mode-hint { font-size: 11px; color: var(--muted); opacity: .86; white-space: nowrap; }
   .messages { max-height: 17dvh; }
   .messages article { font-size: 15px; line-height: 1.55; }
   .speech-ja { font-size: 12px; }

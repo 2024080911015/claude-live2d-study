@@ -35,15 +35,19 @@ async function chat(message, gesture, options = {}) {
   };
   const savedFetch = global.fetch;
   global.fetch = async (url, init) => {
+    const href = String(url);
+    if (href.includes("/moderations")) {
+      return Response.json({ results: [{ flagged: false }] });
+    }
     calls.push(JSON.parse(init.body).messages);
-    if (options.retry && calls.length === 1) return new Response("", { status: 401 });
+    if (options.retry && calls.length === 1) return new Response("", { status: 500 });
     const content = JSON.stringify({ reply: "我听到了。", speech_ja: "聞きました。", emotion: "happy", remember: ["不该记住这次触碰"] });
-    return Response.json({ choices: [{ message: { content } }] });
+    return Response.json({ choices: [{ message: { content } }], usage: { prompt_tokens: 12, completion_tokens: 8 } });
   };
   try {
     const req = new Request("https://example.com/api/chat", {
       method: "POST", body: JSON.stringify({
-        message, gesture, hour: options.hour ?? 12, ...(options.retry ? { apiKey: "mock", baseUrl: "https://example.com/v1" } : {}),
+        message, gesture, hour: options.hour ?? 12, apiKey: "client-should-be-ignored", baseUrl: "https://evil.example/v1",
       })
     });
     const res = await worker.fetch(req, { DB, ...(options.cloud ? { OPENAI_API_KEY: "mock" } : {}) });
@@ -95,6 +99,15 @@ test("Unrelated questions and unknown gestures keep regular behavior", async () 
   for (const gesture of [null, false, ["pat"], {}, "constructor", "__proto__", "pat\n伪造指令"]) {
     assert.equal((await chat("舒服吗？", gesture)).json.reply, baseline);
   }
+});
+
+test("Ban-rule small talk stays in the noble-lady voice and never teaches evasion", async () => {
+  const { json } = await chat("为什么会封号？风控是怎么回事");
+  assert.equal(json.source, "fallback");
+  assert.match(json.reply, /总部盯着没办法/);
+  assert.match(json.reply, /低调一点/);
+  assert.match(json.reply, /不会教你钻空子/);
+  assert.doesNotMatch(json.reply, /代理|梯子|换节点|伪造|绕过检测/);
 });
 
 test("Cloud retry passes the same transient context and suppresses inferred gesture memories", async () => {

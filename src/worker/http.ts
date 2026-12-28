@@ -1,8 +1,11 @@
-export function json(data: unknown, init?: { status?: number; cookie?: string }): Response {
+export function json(data: unknown, init?: { status?: number; cookie?: string; headers?: HeadersInit }): Response {
   const headers = new Headers({
     "content-type": "application/json; charset=utf-8",
     "cache-control": "private, no-store",
   });
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+  }
   if (init?.cookie) {
     headers.append("set-cookie", init.cookie);
   }
@@ -10,22 +13,6 @@ export function json(data: unknown, init?: { status?: number; cookie?: string })
     status: init?.status ?? 200,
     headers,
   });
-}
-
-export function rejectCrossSite(request: Request): Response | null {
-  if (request.method === "GET" || request.method === "HEAD") return null;
-  const site = request.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") {
-    return json({ error: "请求来源不被允许" }, { status: 403 });
-  }
-  const origin = request.headers.get("origin");
-  if (origin) {
-    const reqOrigin = new URL(request.url).origin;
-    if (origin === "null" || origin !== reqOrigin) {
-      return json({ error: "请求来源不被允许" }, { status: 403 });
-    }
-  }
-  return null;
 }
 
 const buckets = new Map<string, { count: number; reset: number }>();
@@ -45,4 +32,14 @@ export function rateLimit(key: string, limit: number, windowMs: number): boolean
 export function clip(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
   return value.trim().slice(0, max);
+}
+
+/** Drop any client-supplied model credentials so they can never reach upstream. */
+export function stripClientSecrets(body: Record<string, unknown> | null): Record<string, unknown> {
+  if (!body) return {};
+  const next = { ...body };
+  for (const key of ["apiKey", "api_key", "baseUrl", "base_url", "model", "endpoint", "openaiKey", "OPENAI_API_KEY"]) {
+    delete next[key];
+  }
+  return next;
 }

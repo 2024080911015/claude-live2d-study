@@ -10,19 +10,27 @@ import { resolveTimeOfDay, type TimeMode } from "@/lib/rigMeta";
 import { DEFAULT_TUNING, loadTuning, saveTuning, type Tuning } from "@/lib/tuning";
 import { DEFAULT_PERSONA, JA_VOICES, type ChatMessage, type Emotion, type MemoryItem, type Persona } from "@/lib/types";
 import { loadVoice, saveVoice, speakText, type VoiceSettings } from "@/lib/voice";
+import { apiFetch, classifyChatFailure } from "@/lib/api";
+import { checkCompliance } from "@/lib/compliance";
+import { loadLocalState, localChatTurn, saveLocalState } from "@/lib/localChat";
+import { localGuestId, playerKey, setActivePlayerId } from "@/lib/playerStorage";
+import {
+  AUTH_HINT_ZH,
+  BUDGET_HINT_ZH,
+  CONCURRENCY_HINT_ZH,
+  COMPLIANCE_REFUSAL_JA,
+  COMPLIANCE_REFUSAL_ZH,
+  INPUT_REFUSAL_JA,
+  INPUT_REFUSAL_ZH,
+  NETWORK_HINT_ZH,
+  QUOTA_HINT_ZH,
+} from "@/lib/safetyCopy";
+import { checkInputSafety, getIdentityToken, getUserProfile, isToyRuntime, peekCachedPlayerHint } from "@/lib/toyBridge";
 
 type Drawer = "none" | "tuning" | "memory" | "settings";
 
-type ApiSettings = {
-  apiKey: string;
-  baseUrl: string;
-  model: string;
-};
-
-const API_KEY = "claude-companion-api";
-// Set to "1" only when the visitor explicitly saves a personal API key in Settings.
-const API_CUSTOM_FLAG = "claude-companion-api-custom";
-const TIME_KEY = "claude-companion-time";
+const TIME_KEY = "time";
+const CUSTOM_LIVE2D = Boolean(import.meta.env.VITE_LIVE2D_MODEL?.trim());
 
 const TIME_OPTIONS: Array<[TimeMode, string]> = [
   ["auto", "自动"],
@@ -39,22 +47,12 @@ const EMOTION_LABEL: Record<Emotion, string> = {
   thinking: "思考",
 };
 
-const DEFAULT_API: ApiSettings = { apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna" };
-
-function loadApi(): ApiSettings {
-  try {
-    const raw = localStorage.getItem(API_KEY);
-    if (!raw) return { ...DEFAULT_API };
-    const saved = { ...DEFAULT_API, ...(JSON.parse(raw) as Partial<ApiSettings>) };
-    // Older builds saved whatever was in the key box (including browser password-manager
-    // autofill) and always sent it, which overrode the site's own gpt-6-luna key and caused
-    // "云端模型暂时不可用". Only honour a key the visitor explicitly saved.
-    if (localStorage.getItem(API_CUSTOM_FLAG) !== "1") return { ...DEFAULT_API };
-    if (!saved.apiKey?.trim()) return { ...DEFAULT_API };
-    return saved;
-  } catch {
-    return { ...DEFAULT_API };
-  }
+function hintForFailure(kind: ReturnType<typeof classifyChatFailure>): string {
+  if (kind === "quota") return QUOTA_HINT_ZH;
+  if (kind === "budget") return BUDGET_HINT_ZH;
+  if (kind === "concurrency") return CONCURRENCY_HINT_ZH;
+  if (kind === "auth") return AUTH_HINT_ZH;
+  return NETWORK_HINT_ZH;
 }
 
 export function CompanionApp() {
@@ -76,7 +74,6 @@ export function CompanionApp() {
   const [drawer, setDrawer] = useState<Drawer>("none");
   const [tuning, setTuning] = useState<Tuning>(loadTuning);
   const [voice, setVoice] = useState<VoiceSettings>(loadVoice);
-  const [api, setApi] = useState<ApiSettings>({ apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna" });
   const [persona, setPersona] = useState<Persona>(DEFAULT_PERSONA);
   const [draftPersona, setDraftPersona] = useState<Persona>(DEFAULT_PERSONA);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
@@ -89,7 +86,7 @@ export function CompanionApp() {
   const [baseEmotion, applyEmotion] = useState<Emotion>("neutral");
   const [timeMode, setTimeMode] = useState<TimeMode>(() => {
     try {
-      const saved = localStorage.getItem(TIME_KEY);
+      const saved = localStorage.getItem(playerKey(TIME_KEY));
       return saved === "day" || saved === "dusk" || saved === "night" ? saved : "auto";
     } catch { return "auto"; }
   });
@@ -99,11 +96,12 @@ export function CompanionApp() {
   const [notice, setNotice] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [timeMenu, setTimeMenu] = useState(false);
-  const [draftApi, setDraftApi] = useState<ApiSettings>({ apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-6-luna" });
+  const [localMode, setLocalMode] = useState(false);
+  const [playerLabel, setPlayerLabel] = useState("");
 
   const displayName = persona.name.replace(/\s*[（(]Claude[）)]$/i, "") || persona.name;
   const getStage = useCallback(() => live2dRef.current ? liveStageRef.current : stageRef.current, []);
-  const brainLabel = api.apiKey || llmConfigured ? "已配置云端模型" : "书房本地对话";
+  const brainLabel = localMode ? "本地陪伴模式" : llmConfigured ? "云端陪伴" : "书房本地对话";
 
   const speak = useCallback(
     (text: string, mood: Emotion = "neutral") => {
@@ -147,9 +145,6 @@ export function CompanionApp() {
   }, [emotion, reaction, getStage]);
 
   useEffect(() => {
-    const loaded = loadApi();
-    setApi(loaded);
-    setDraftApi(loaded);
     window.speechSynthesis?.getVoices();
   }, []);
 
@@ -261,22 +256,57 @@ export function CompanionApp() {
       if (particlesRef.current) particlesRef.current.time = next;
     };
     sync();
-    try { localStorage.setItem(TIME_KEY, timeMode); } catch { /* Storage disabled. */ }
+    try { localStorage.setItem(playerKey(TIME_KEY), timeMode); } catch { /* Storage disabled. */ }
     const timer = window.setInterval(sync, 30_000);
     return () => window.clearInterval(timer);
   }, [timeMode, ready]);
 
   useEffect(() => {
-    void fetch("/api/bootstrap")
-      .then((response) => response.json())
-      .then((data: { persona: Persona; memories: MemoryItem[]; messages: ChatMessage[]; llmConfigured: boolean }) => {
+    let cancelled = false;
+    void (async () => {
+      await getIdentityToken();
+      const hinted = peekCachedPlayerHint() || localGuestId();
+      setActivePlayerId(hinted);
+      const profile = await getUserProfile();
+      if (!cancelled && profile?.nickname) setPlayerLabel(profile.nickname);
+      try {
+        const response = await apiFetch("/api/bootstrap");
+        const data = (await response.json()) as {
+          persona: Persona;
+          memories: MemoryItem[];
+          messages: ChatMessage[];
+          llmConfigured: boolean;
+          playerId?: string;
+        };
+        if (!response.ok) throw new Error("bootstrap");
+        if (cancelled) return;
+        if (data.playerId) setActivePlayerId(data.playerId);
         setPersona(data.persona);
-        setDraftPersona(data.persona);
+        setDraftPersona({
+          ...data.persona,
+          addressAs: profile?.nickname || data.persona.addressAs,
+        });
         setMemories(data.memories);
         setMessages(data.messages);
         setLlmConfigured(data.llmConfigured);
-      })
-      .catch(() => setNotice("记忆库暂时读不到，对话仍可继续。"));
+        setLocalMode(false);
+        setTuning(loadTuning());
+        setVoice(loadVoice());
+      } catch {
+        if (cancelled) return;
+        const local = loadLocalState();
+        setPersona(local.persona);
+        setDraftPersona({ ...local.persona, addressAs: profile?.nickname || local.persona.addressAs });
+        setMemories(local.memories);
+        setMessages(local.messages);
+        setLlmConfigured(false);
+        setLocalMode(true);
+        setNotice(NETWORK_HINT_ZH);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const send = async () => {
@@ -295,30 +325,77 @@ export function CompanionApp() {
     };
     setMessages((prev) => [...prev, localUser]);
     applyEmotion("thinking");
+    const applyLocal = (hint: string) => {
+      const local = localChatTurn({
+        message: text,
+        gesture,
+        hour: new Date().getHours(),
+        state: { persona, memories, messages },
+      });
+      setMessages(local.state.messages);
+      setMemories(local.state.memories);
+      setLocalMode(true);
+      setNotice(hint);
+      touch.cancel();
+      applyEmotion(local.emotion);
+      if (local.speechJa) speakLatest.current(local.speechJa, local.emotion);
+    };
     try {
-      const response = await fetch("/api/chat", {
+      if (!checkCompliance(text).allowed) {
+        const refused: ChatMessage = {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          content: COMPLIANCE_REFUSAL_ZH,
+          speechJa: COMPLIANCE_REFUSAL_JA,
+          emotion: "shy",
+          createdAt: new Date().toISOString(),
+        };
+        setMessages((prev) => [...prev, refused]);
+        applyEmotion("shy");
+        speakLatest.current(COMPLIANCE_REFUSAL_JA, "shy");
+        return;
+      }
+      if (isToyRuntime()) {
+        const safety = await checkInputSafety(text);
+        if (!safety.passed && safety.status !== "rate_limited") {
+          const refused: ChatMessage = {
+            id: `a-${Date.now()}`,
+            role: "assistant",
+            content: INPUT_REFUSAL_ZH,
+            speechJa: INPUT_REFUSAL_JA,
+            emotion: "shy",
+            createdAt: new Date().toISOString(),
+          };
+          setMessages((prev) => [...prev, refused]);
+          applyEmotion("shy");
+          speakLatest.current(INPUT_REFUSAL_JA, "shy");
+          return;
+        }
+      }
+      const response = await apiFetch("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           message: text,
           gesture,
           hour: new Date().getHours(),
-          // Only send a personal key (and its model/baseUrl) when the visitor saved one.
-          ...(api.apiKey.trim()
-            ? { apiKey: api.apiKey.trim(), baseUrl: api.baseUrl, model: api.model }
-            : {}),
         }),
       });
-      const data = (await response.json()) as {
+      const data = (await response.json().catch(() => ({}))) as {
         error?: string;
+        code?: string;
         reply?: string;
         speech_ja?: string;
         emotion?: Emotion;
         notice?: string;
         memories?: MemoryItem[];
         message?: ChatMessage;
+        source?: string;
       };
-      if (!response.ok || !data.reply) throw new Error(data.error || "对话失败");
+      if (!response.ok || !data.reply) {
+        applyLocal(hintForFailure(classifyChatFailure(response.status, data.code)));
+        return;
+      }
       const speechJa = data.speech_ja || data.message?.speechJa || "";
       setMessages((prev) => [
         ...prev,
@@ -331,24 +408,32 @@ export function CompanionApp() {
         },
       ]);
       if (data.memories) setMemories(data.memories);
-      if (data.notice) setNotice(data.notice);
+      setLocalMode(data.source === "fallback");
+      if (data.source === "fallback") setNotice(data.notice || NETWORK_HINT_ZH);
+      else if (data.notice) setNotice(data.notice);
       touch.cancel();
       applyEmotion(data.emotion ?? "neutral");
       if (speechJa) speakLatest.current(speechJa, data.emotion ?? "neutral");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "对话失败");
-      applyEmotion("pout");
+    } catch {
+      applyLocal(NETWORK_HINT_ZH);
     } finally {
       setBusy(false);
     }
   };
 
   const savePersona = async () => {
-    const response = await fetch("/api/persona", {
+    const payload = isToyRuntime() && playerLabel ? { ...draftPersona, addressAs: playerLabel } : draftPersona;
+    const response = await apiFetch("/api/persona", {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(draftPersona),
-    });
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+    if (!response) {
+      saveLocalState({ persona: payload, memories, messages });
+      setPersona(payload);
+      setNotice("人设已保存在本地。");
+      return;
+    }
     const data = (await response.json()) as { persona?: Persona; error?: string };
     if (data.persona) {
       setPersona(data.persona);
@@ -362,35 +447,38 @@ export function CompanionApp() {
   const addMemory = async () => {
     const content = memoryDraft.trim();
     if (content.length < 2) return;
-    const response = await fetch("/api/memory", {
+    const response = await apiFetch("/api/memory", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ content }),
-    });
+    }).catch(() => null);
+    if (!response) return;
     const data = (await response.json()) as { memories?: MemoryItem[] };
     if (data.memories) setMemories(data.memories);
     setMemoryDraft("");
   };
 
   const updateMemory = async (id: string) => {
-    const response = await fetch("/api/memory", {
+    const response = await apiFetch("/api/memory", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ id, content: editingText }),
-    });
+    }).catch(() => null);
+    if (!response) return;
     const data = (await response.json()) as { memories?: MemoryItem[] };
     if (data.memories) setMemories(data.memories);
     setEditingId("");
   };
 
   const removeMemory = async (id: string) => {
-    const response = await fetch(`/api/memory?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    const response = await apiFetch(`/api/memory?id=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
+    if (!response) return;
     const data = (await response.json()) as { memories?: MemoryItem[] };
     if (data.memories) setMemories(data.memories);
   };
 
   const clearHistory = async () => {
-    const response = await fetch("/api/history", { method: "DELETE" }).catch(() => null);
+    const response = await apiFetch("/api/history", { method: "DELETE" }).catch(() => null);
     if (!response?.ok) {
       setNotice("对话记录清空失败，请稍后再试。");
       return;
@@ -426,26 +514,6 @@ export function CompanionApp() {
     }
     return null; // no reply yet: fall back to showing the latest user line
   }, [visibleMessages]);
-
-  const saveCustomApi = () => {
-    const next = { ...draftApi, apiKey: draftApi.apiKey.trim() };
-    if (!next.apiKey) {
-      clearCustomApi();
-      return;
-    }
-    setApi(next);
-    localStorage.setItem(API_KEY, JSON.stringify(next));
-    localStorage.setItem(API_CUSTOM_FLAG, "1");
-    setNotice("已保存自定义模型设置。");
-  };
-
-  const clearCustomApi = () => {
-    setApi({ ...DEFAULT_API });
-    setDraftApi({ ...DEFAULT_API });
-    localStorage.removeItem(API_KEY);
-    localStorage.removeItem(API_CUSTOM_FLAG);
-    setNotice("已恢复书房默认模型 gpt-6-luna。");
-  };
 
   useEffect(() => {
     const box = messagesRef.current;
@@ -531,9 +599,11 @@ export function CompanionApp() {
               </div>
             ) : null}
           </div>
+          {CUSTOM_LIVE2D ? (
           <button type="button" className={"desktop-only" + (live2d ? " active" : "")} onClick={() => setLive2d((value) => !value)}>
-            <Icon name="model" />{live2d ? "返回书房" : "Live2D 示例"}
+            <Icon name="model" />{live2d ? "返回书房" : "Live2D"}
           </button>
+          ) : null}
           <button type="button" className="compact-btn" aria-label="动作" data-testid="open-tuning" onClick={() => setDrawer("tuning")}>
             <Icon name="sliders" /><span>动作</span>
           </button>
@@ -562,6 +632,7 @@ export function CompanionApp() {
         <div className="chat-meta">
           <h2>{historyOpen ? "聊天记录" : displayName}</h2>
           <span className="emotion-tag">{EMOTION_LABEL[emotion]}</span>
+          <span className="mode-hint" data-testid="mode-hint">{brainLabel}</span>
           <div className="chat-tools">
             <button type="button" aria-label={voice.muted ? "打开声音" : "静音"} title={voice.muted ? "打开声音" : "静音"}
               onClick={() => {
@@ -588,8 +659,8 @@ export function CompanionApp() {
           {visibleMessages.length === 0 ? (
             historyOpen ? <p className="empty">还没有聊天记录。</p> : (
               <article className="assistant greeting">
-                <p>你来啦。拍拍头，或是捏捏脸？轻一点哦。</p>
-                {voice.showJapanese && <p className="speech-ja" lang="ja">いらっしゃい。頭をなでる？ ほっぺでもいいよ。そっとね。</p>}
+                <p>哼，你来啦。拍拍头，或是捏捏脸？轻一点哦。才不是特意为你留着座位。</p>
+                {voice.showJapanese && <p className="speech-ja" lang="ja">いらっしゃい。頭をなでる？ ほっぺでもいいよ。そっとね。べ、別に待っていたわけじゃありません。</p>}
               </article>
             )
           ) : (
@@ -695,10 +766,14 @@ export function CompanionApp() {
           喜好
           <input value={draftPersona.likes} onChange={(event) => setDraftPersona({ ...draftPersona, likes: event.target.value })} />
         </label>
+        {isToyRuntime() ? (
+          <p className="hint">称呼使用 B 站昵称{playerLabel ? `「${playerLabel}」` : ""}，不支持自建昵称或头像。</p>
+        ) : (
         <label>
           如何称呼你
           <input value={draftPersona.addressAs} onChange={(event) => setDraftPersona({ ...draftPersona, addressAs: event.target.value })} />
         </label>
+        )}
         <label>
           自定义系统提示
           <textarea value={draftPersona.systemPrompt} onChange={(event) => setDraftPersona({ ...draftPersona, systemPrompt: event.target.value })} />
@@ -757,16 +832,18 @@ export function CompanionApp() {
 
       <aside className={`drawer ${drawer === "settings" ? "open" : ""}`} data-testid="settings-drawer">
         <div className="drawer-head">
-          <h2>声音与模型</h2>
+          <h2>声音与陪伴</h2>
           <button type="button" onClick={() => setDrawer("none")}>
             关闭
           </button>
         </div>
+        {CUSTOM_LIVE2D ? (
         <div className="mobile-only settings-live2d">
           <button type="button" className={live2d ? "active" : ""} onClick={() => { setLive2d((value) => !value); setDrawer("none"); }}>
-            {live2d ? "返回克劳德舞台" : "打开 Live2D 示例"}
+            {live2d ? "返回克劳德舞台" : "打开 Live2D"}
           </button>
         </div>
+        ) : null}
         <label className="check">
           <input type="checkbox" checked={voice.muted} onChange={(event) => setVoice({ ...voice, muted: event.target.checked })} />
           静音（仍保留嘴型）
@@ -779,9 +856,7 @@ export function CompanionApp() {
                 onClick={() => setVoice((prev) => ({ ...prev, delivery: id }))}>{label}</button>
             ))}
           </div>
-          <p className="hint">{voice.useCustomTts && voice.ttsEndpoint.trim()
-            ? "当前使用自定义语音，语气与节奏由该服务决定。"
-            : "说话时会随表情调整语速、音调和停顿。"}</p>
+          <p className="hint">说话时会随表情调整语速、音调和停顿。</p>
           <div className="emotion-row">
             <button type="button" data-testid="voice-preview" disabled={voice.muted}
               onClick={() => speak("おかえり。今日は、どんな一日だった？")}>
@@ -831,63 +906,9 @@ export function CompanionApp() {
           />
           在对话下方显示日语字幕
         </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={voice.useCustomTts}
-            onChange={(event) => setVoice({ ...voice, useCustomTts: event.target.checked })}
-          />
-          改用自定义语音接口（Irodori / VOICEVOX / OpenAI TTS）
-        </label>
-        <label>
-          语音接口地址
-          <input
-            value={voice.ttsEndpoint}
-            onChange={(event) => setVoice({ ...voice, ttsEndpoint: event.target.value })}
-            placeholder="https://api.openai.com/v1/audio/speech"
-          />
-        </label>
-        <label>
-          语音密钥
-          <input type="password" value={voice.ttsKey} onChange={(event) => setVoice({ ...voice, ttsKey: event.target.value })} />
-        </label>
-        <label>
-          音色 / 模型
-          <input value={voice.ttsVoice} onChange={(event) => setVoice({ ...voice, ttsVoice: event.target.value })} />
-          <input value={voice.ttsModel} onChange={(event) => setVoice({ ...voice, ttsModel: event.target.value })} />
-        </label>
         <h3>对话模型</h3>
-        <p className="hint">
-          {llmConfigured
-            ? "默认使用书房云端的 gpt-6-luna，无需填写任何密钥。只有想改用自己的 API Key 时才需要在下面填写并点「保存」。"
-            : "未填写密钥时，会使用书房本地对话，并继续读写独立记忆库。密钥只保存在这台浏览器里。"}
-        </p>
-        <p className="hint">当前：{api.apiKey ? "自定义密钥（模型 " + (api.model || "默认") + "）" : brainLabel}</p>
-        <label>
-          API Key
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={draftApi.apiKey}
-            onChange={(event) => setDraftApi({ ...draftApi, apiKey: event.target.value })}
-          />
-        </label>
-        <label>
-          接口地址
-          <input value={draftApi.baseUrl} onChange={(event) => setDraftApi({ ...draftApi, baseUrl: event.target.value })} />
-        </label>
-        <label>
-          模型名
-          <input value={draftApi.model} onChange={(event) => setDraftApi({ ...draftApi, model: event.target.value })} />
-        </label>
-        <div className="emotion-row">
-          <button type="button" onClick={saveCustomApi}>
-            保存自定义模型
-          </button>
-          <button type="button" onClick={clearCustomApi}>
-            恢复书房默认模型
-          </button>
-        </div>
+        <p className="hint">对话统一走书房云端模型，无需也不能填写 API Key 或接口地址。云端不可用时会自动改用本地陪伴。</p>
+        <p className="hint">当前：{brainLabel}</p>
       </aside>
     </main>
   );

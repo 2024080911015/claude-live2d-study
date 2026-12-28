@@ -1,0 +1,56 @@
+# Cloudflare Workers 配置（与 wrangler.jsonc 保持一致，便于按文档创建 KV / Durable Object）
+name = "claude-study"
+main = "src/worker/index.ts"
+compatibility_date = "2026-01-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = [ "/api/*" ]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "claude-study-db"
+database_id = "3cb1a948-b3b6-4e84-b75c-91aff03fd71f"
+
+[[kv_namespaces]]
+binding = "QUOTA_KV"
+id = "replace-with-quota-kv-id"
+preview_id = "replace-with-quota-kv-preview-id"
+
+[[durable_objects.bindings]]
+name = "LLM_RELAY"
+class_name = "LlmRelay"
+
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "QuotaGate"
+
+[[migrations]]
+tag = "v1-llm-relay"
+new_sqlite_classes = [ "LlmRelay" ]
+
+[[migrations]]
+tag = "v2-quota-gate"
+new_sqlite_classes = [ "QuotaGate" ]
+
+[vars]
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+OPENAI_MODEL = "gpt-6-luna"
+OPENAI_MODERATION_MODEL = "omni-moderation-latest"
+ALLOWED_ORIGINS = "https://www.bilibili.com,https://m.bilibili.com,https://claude.ourforever.org"
+DAILY_USER_LIMIT = "30"
+DAILY_GLOBAL_LIMIT = "2000"
+MAX_CONCURRENT_PER_USER = "1"
+MAX_CONCURRENT_GLOBAL = "20"
+MAX_TOTAL_SPEND_USD = "10"
+INPUT_COST_PER_1M_USD = "0.15"
+OUTPUT_COST_PER_1M_USD = "0.60"
+ALLOW_DEV_BYPASS = "false"
+
+[[routes]]
+pattern = "claude.ourforever.org"
+custom_domain = true
+
+[placement]
+region = "aws:us-east-1"

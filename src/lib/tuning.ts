@@ -1,3 +1,5 @@
+import { playerKey } from "./playerStorage";
+
 export type Tuning = {
   scale: number;
   offsetX: number;
@@ -20,12 +22,12 @@ export const DEFAULT_TUNING: Tuning = {
   breath: 1,
 };
 
-export const TUNING_KEY = "claude-companion-tuning";
+export const TUNING_KEY = "tuning";
 
 export function loadTuning(): Tuning {
   if (typeof window === "undefined") return { ...DEFAULT_TUNING };
   try {
-    const raw = localStorage.getItem(TUNING_KEY);
+    const raw = localStorage.getItem(playerKey(TUNING_KEY)) ?? localStorage.getItem("claude-companion-tuning");
     if (!raw) return { ...DEFAULT_TUNING };
     const parsed = JSON.parse(raw) as Partial<Tuning>;
     return { ...DEFAULT_TUNING, ...parsed };
@@ -35,5 +37,5 @@ export function loadTuning(): Tuning {
 }
 
 export function saveTuning(tuning: Tuning) {
-  localStorage.setItem(TUNING_KEY, JSON.stringify(tuning));
+  localStorage.setItem(playerKey(TUNING_KEY), JSON.stringify(tuning));
 }
