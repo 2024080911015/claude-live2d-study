@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { test } = require("node:test");
-const { buildSync } = require("esbuild");
+const { build, buildSync } = require("esbuild");
 
 function load(entry) {
   const script = buildSync({
@@ -43,6 +45,41 @@ test("local dialogue engine still answers after a simulated cloud failure", () =
   setActivePlayerId("bili:player-a");
   const again = loadLocalState();
   assert.ok(again.messages.length >= 2);
+});
+
+test("client bundle does not contain the worker compliance lexicon", async () => {
+  const { complianceScanTerms } = load("src/worker/compliance.ts");
+  const bundled = await build({
+    absWorkingDir: path.resolve(__dirname, ".."),
+    entryPoints: ["src/main.tsx"],
+    bundle: true,
+    write: false,
+    platform: "browser",
+    format: "esm",
+    jsx: "automatic",
+    define: {
+      "import.meta.env.VITE_LIVE2D_MODEL": "undefined",
+      "import.meta.env.VITE_API_BASE_URL": "undefined",
+    },
+    loader: { ".css": "empty" },
+    plugins: [{
+      name: "at-alias",
+      setup(build) {
+        const src = path.resolve(__dirname, "../src");
+        build.onResolve({ filter: /^@\// }, (args) => {
+          const base = path.join(src, args.path.slice(2));
+          const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, path.join(base, "index.ts"), path.join(base, "index.tsx")];
+          const file = candidates.find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+          return { path: file || base };
+        });
+      },
+    }],
+  });
+  const client = bundled.outputFiles.map((file) => file.text).join("\n");
+  for (const term of complianceScanTerms()) {
+    assert.equal(client.includes(term), false, `client bundle contains ${term}`);
+  }
+  assert.doesNotMatch(client, /checkCompliance|complianceScanTerms|EVASION_PATTERNS/);
 });
 
 test("classifyChatFailure maps quota, budget and network errors for UI fallback", () => {

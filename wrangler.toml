@@ -15,8 +15,7 @@ database_id = "3cb1a948-b3b6-4e84-b75c-91aff03fd71f"
 
 [[kv_namespaces]]
 binding = "QUOTA_KV"
-id = "replace-with-quota-kv-id"
-preview_id = "replace-with-quota-kv-preview-id"
+id = "7b6c9132dcbe469fad21d1be44cf52de"
 
 [[durable_objects.bindings]]
 name = "LLM_RELAY"
@@ -47,6 +46,8 @@ MAX_TOTAL_SPEND_USD = "10"
 INPUT_COST_PER_1M_USD = "0.15"
 OUTPUT_COST_PER_1M_USD = "0.60"
 ALLOW_DEV_BYPASS = "false"
+BILI_TOY_JWKS_URL = "https://api.bilibili.com/x/toy/open/identity/jwks"
+BILI_TOY_ISSUER = "https://api.bilibili.com/x/toy"
 
 [[routes]]
 pattern = "claude.ourforever.org"

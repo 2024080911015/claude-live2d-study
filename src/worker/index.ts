@@ -1,5 +1,5 @@
 import { detectEmotion, isEmotion } from "../lib/emotion";
-import { buildSystemPrompt, emotionSpeechJa, fallbackReply } from "../lib/fallback";
+import { emotionSpeechJa, fallbackReply } from "../lib/fallback";
 import { parseGesture } from "../lib/interactionContext";
 import { extractMemories } from "../lib/memoryExtract";
 import { DEFAULT_PERSONA, type Emotion } from "../lib/types";
@@ -9,7 +9,8 @@ import type { Env } from "./env";
 import { clip, json, rateLimit, stripClientSecrets } from "./http";
 import { completeChat, DEFAULT_MODEL, describeLlmError, envLlmConfig, type LlmConfig, type LlmTransport } from "./llm";
 import { LlmRelay } from "./llmRelay";
-import { checkCompliance, parseExtraKeywords } from "../lib/compliance";
+import { checkCompliance, parseExtraKeywords } from "./compliance";
+import { buildSystemPrompt } from "./systemPrompt";
 import { isComplianceReason, moderateText, refusalPayload, safeOutputFallback } from "./moderation";
 import { acquireQuota, peekQuota, QuotaGate, recordSpend, releaseQuota, estimateCostUsd, readQuotaConfig } from "./quota";
 import { isAuthFailure, resolvePlayer, type PlayerIdentity } from "./toyAuth";

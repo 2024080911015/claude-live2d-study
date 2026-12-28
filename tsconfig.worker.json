@@ -21,7 +21,6 @@
     "src/lib/fallback.ts",
     "src/lib/memoryExtract.ts",
     "src/lib/safetyCopy.ts",
-    "src/lib/compliance.ts",
     "src/lib/interactionContext.ts"
   ]
 }
